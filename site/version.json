@@ -1,0 +1,13 @@
+{
+  "version": "0.2.4",
+  "versionCode": 12,
+  "notes": "首次进入同意书、首页天气卡与重排、日升日落主题、系统功能首次确认、崩溃修复、播放页右偏修复；自更新改指 FlymeMusic-Android，官网直连下载。",
+  "apkUrl": "https://flyme-music-android.pages.dev/downloads/FlymeMusic-0.2.4-release.apk",
+  "size": 11984736,
+  "sha256": "ea9a0b3bacbbbd92c7765f93fcd555cf6fae35325afe35d18bab1cbf24d44ee0",
+  "pageUrl": "https://flyme-music-android.pages.dev/",
+  "downloads": [
+    "https://flyme-music-android.pages.dev/downloads/FlymeMusic-0.2.4-release.apk",
+    "https://github.com/XTH-LOVE/FlymeMusic-Android/releases/download/v0.2.4/FlymeMusic-0.2.4-release.apk"
+  ]
+}
