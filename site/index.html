@@ -857,7 +857,7 @@ footer{padding:72px 0 48px}
       <dl class="spec-card reveal zoom d1">
         <div class="spec-row"><dt>最新版本</dt><dd>0.2.6 · Release</dd></div>
         <div class="spec-row"><dt>安装包大小</dt><dd>约 11.4 MiB</dd></div>
-        <div class="spec-row"><dt>SHA-256</dt><dd style="word-break:break-all;font-size:12px">ea9a0b3bacbbbd92c7765f93fcd555cf6fae35325afe35d18bab1cbf24d44ee0</dd></div>
+        <div class="spec-row"><dt>SHA-256</dt><dd id="apkSha" style="word-break:break-all;font-size:12px">aad26622d086162c96722101cea3125dd25840cb55954c8168b11fd4c40d24c8</dd></div>
         <div class="spec-row"><dt>系统要求</dt><dd>Android 8.0 及以上</dd></div>
         <div class="spec-row"><dt>处理器架构</dt><dd>arm64-v8a</dd></div>
         <div class="spec-row"><dt>签名</dt><dd>正式签名</dd></div>
@@ -1414,6 +1414,9 @@ if("IntersectionObserver" in window){
       document.querySelectorAll('a[href*="/downloads/"],a[href*="releases/download/"]').forEach(function(a){
         a.href="/downloads/"+asset.name;});
     }
+  }).catch(function(){});
+  fetch("/version.json").then(function(r){return r.ok?r.json():null;}).then(function(v){
+    if(v&&v.sha256){var el=document.getElementById("apkSha");if(el)el.textContent=v.sha256;}
   }).catch(function(){});
 })();
 </script>
