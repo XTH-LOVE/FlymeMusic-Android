@@ -1,0 +1,8 @@
+# 签名密钥绝不进 git
+release.keystore
+keystore.properties
+debug.keystore
+local.properties
+.gradle/
+build/
+app/build/

@@ -1,0 +1,13 @@
+// VM 本地 Maven 仓库注入：出站代理对 Java 不友好，依赖预下载在此
+beforeSettings { settings ->
+    settings.pluginManagement {
+        repositories {
+            maven { url = uri('/home/hatch/workspace/tools/local-maven') }
+        }
+    }
+    settings.dependencyResolutionManagement {
+        repositories {
+            maven { url = uri('/home/hatch/workspace/tools/local-maven') }
+        }
+    }
+}

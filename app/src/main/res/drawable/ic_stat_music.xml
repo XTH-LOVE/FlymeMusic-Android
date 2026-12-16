@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知小图标：与新图标同一枚音符（符头+符干+弧形符尾），单色由系统着色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <group android:rotation="-18" android:pivotX="8.6" android:pivotY="17.6">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M8.6,17.6 m-3.6,0 a3.6,2.8 0 1,0 7.2,0 a3.6,2.8 0 1,0 -7.2,0" />
+    </group>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M11.8,4.2 h2.1 v13.2 h-2.1 Z
+            M13.9,4.2 C16.1,4.8 17.6,5.6 18.2,6 C18,7.7 17.9,9.1 17.8,10.1
+            C16.6,9.1 15.2,8.4 13.9,8 Z" />
+</vector>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Flyme Music 播放</string>
+    <string name="widget_description">封面、歌名与播放控制，背景随封面取色</string>
+    <string name="widget_lyric_name">Flyme Music 歌词</string>
+    <string name="widget_lyric_description">大字歌词与播放控制，背景随封面取色</string>
+    <string name="widget_playlist_name">Flyme Music 歌单</string>
+    <string name="widget_playlist_description">收藏与自建歌单直达，点按打开 App</string>
+</resources>

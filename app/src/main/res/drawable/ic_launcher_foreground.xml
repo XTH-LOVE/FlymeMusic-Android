@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Flyme Music 图标前景：磨砂玻璃唱片。
+  盘面直径 59（半径 29.5，圆心 54,54），完整落在 adaptive icon
+  安全区（直径 66）内，任何遮罩（圆/方/水滴）都不裁切。
+  构成：柔影 + 磨砂盘面（白→淡青灰）+ 发丝盘沿 + 左上受光弧 +
+  一道盘纹 + 翡翠声波弧 + 墨色盘标 + 白音符。
+  小尺寸下靠墨色盘标与翡翠弧辨识，盘面细节退为质感。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 柔影（两层低透明椭圆模拟模糊投影） -->
+    <path android:fillColor="#14111114"
+        android:pathData="M54,57.2 m-30.5,0 a30.5,30.5 0 1,0 61,0 a30.5,30.5 0 1,0 -61,0" />
+    <path android:fillColor="#1C111114"
+        android:pathData="M54,56.2 m-29.8,0 a29.8,29.8 0 1,0 59.6,0 a29.8,29.8 0 1,0 -59.6,0" />
+    <!-- 磨砂玻璃盘面 -->
+    <path android:pathData="M54,24.5 m-29.5,0 a29.5,29.5 0 1,0 59,0 a29.5,29.5 0 1,0 -59,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="24.5"
+                android:endX="54" android:endY="83.5"
+                android:startColor="#F7FFFFFF"
+                android:centerColor="#EFF4F5F5"
+                android:endColor="#F2D9E5E6" />
+        </aapt:attr>
+    </path>
+    <!-- 盘沿发丝线 -->
+    <path android:fillColor="#00000000" android:strokeColor="#2E111114" android:strokeWidth="0.8"
+        android:pathData="M54,24.5 m-29.5,0 a29.5,29.5 0 1,0 59,0 a29.5,29.5 0 1,0 -59,0" />
+    <!-- 左上受光弧 -->
+    <path android:fillColor="#00000000" android:strokeColor="#E6FFFFFF" android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M27.9,66.2 A28.8,28.8 0 0,1 68.4,29.1" />
+    <!-- 盘纹 -->
+    <path android:fillColor="#00000000" android:strokeColor="#26111114" android:strokeWidth="0.55"
+        android:pathData="M54,30.4 m-23.6,0 a23.6,23.6 0 1,0 47.2,0 a23.6,23.6 0 1,0 -47.2,0" />
+    <!-- 翡翠声波弧（品牌强调色，克制一笔） -->
+    <path android:fillColor="#00000000" android:strokeColor="#0E9A66" android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:pathData="M67.6,36.6 A22.1,22.1 0 0,1 73.5,64.4" />
+    <!-- 墨色盘标 -->
+    <path android:pathData="M54,41.4 m-12.6,0 a12.6,12.6 0 1,0 25.2,0 a12.6,12.6 0 1,0 -25.2,0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="41.4"
+                android:endX="54" android:endY="66.6"
+                android:startColor="#383842"
+                android:centerColor="#1D1D23"
+                android:endColor="#0F0F13" />
+        </aapt:attr>
+    </path>
+    <!-- 盘标受光弧 -->
+    <path android:fillColor="#00000000" android:strokeColor="#73FFFFFF" android:strokeWidth="1.1"
+        android:strokeLineCap="round"
+        android:pathData="M42.7,58.1 A12,12 0 0,1 59.1,43.1" />
+    <!-- 音符：符头（微倾椭圆）+ 符干 + 弧形符尾 -->
+    <group android:rotation="-18" android:pivotX="50" android:pivotY="59.8">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M50,59.8 m-4.7,0 a4.7,3.6 0 1,0 9.4,0 a4.7,3.6 0 1,0 -9.4,0" />
+    </group>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54.2,43.4 h2.6 v17.3 h-2.6 Z
+            M56.8,43.4 C59.5,44.2 61.4,45.2 62.1,45.6 C61.9,47.8 61.8,49.6 61.7,50.8
+            C60.2,49.6 58.4,48.7 56.8,48.2 Z" />
+</vector>

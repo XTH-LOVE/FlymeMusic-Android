@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider：分享卡片/备份（cache/share）与自更新 APK（cache/update） -->
+<paths>
+    <cache-path name="share" path="share/" />
+    <cache-path name="update" path="update/" />
+</paths>

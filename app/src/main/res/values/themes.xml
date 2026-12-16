@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FlymeMusic" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- 与启动封面同色（空气底），冷启动无闪烁；深色见 values-night -->
+        <item name="android:windowBackground">#F3F4F6</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
