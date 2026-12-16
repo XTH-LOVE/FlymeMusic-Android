@@ -228,6 +228,44 @@ class Store(context: Context) {
     var dynamicAccent: Boolean
         get() = getBoolean("dynamicAccent", false)
         set(v) = putBoolean("dynamicAccent", v)
+    /**
+     * 首次进入同意书：已同意的条款版本（见 ui/ConsentPage.kt CONSENT_VERSION）。
+     * 0 = 从未同意；条款重大变更升版本后老用户重新弹同意页。
+     */
+    var consentVersion: Int
+        get() = getInt("consentVersion", 0)
+        set(v) = putInt("consentVersion", v)
+    /** 同意时间（epoch 毫秒字符串），回看页展示用。 */
+    var consentAcceptedAt: String
+        get() = getString("consentAcceptedAt", "")
+        set(v) = putString("consentAcceptedAt", v)
+    // ---------- 系统功能首次使用确认（见 ui/SystemGate.kt） ----------
+    /** 状态："" 从未确认 / "confirmed" 已确认 / "declined" 已拒绝（不再骚扰）。 */
+    fun systemGateState(key: String): String = getString("sysGate_$key", "")
+    fun setSystemGateState(key: String, state: String) = putString("sysGate_$key", state)
+    /** 设置页重置：清掉全部确认记录，各功能首次使用重新弹说明。 */
+    fun resetSystemGates() {
+        val settings = settings()
+        val keys = mutableListOf<String>()
+        val it = settings.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            if (k.startsWith("sysGate_")) keys.add(k)
+        }
+        keys.forEach { settings.remove(it) }
+        save(); bumpSettings()
+    }
+    val systemGateConfirmedCount: Int
+        get() {
+            var n = 0
+            val it = settings().keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k.startsWith("sysGate_") && settings().optString(k) == "confirmed") n++
+            }
+            return n
+        }
+
     var lyricScale: Float
         get() = getFloat("lyricScale", 1f)
         set(v) = putFloat("lyricScale", v)

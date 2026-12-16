@@ -37,7 +37,8 @@ import kotlinx.coroutines.launch
 private const val POLICY_VERSION = "v1.0"
 private const val POLICY_DATE = "2026 年 12 月 16 日"
 private const val CONTACT_EMAIL = "2678049088@qq.com"
-private const val GITHUB_URL = "https://github.com/XTH-LOVE/flyme-music"
+private const val GITHUB_URL = "https://github.com/XTH-LOVE/FlymeMusic-Android"
+private const val OFFICIAL_SITE_URL = "https://flyme-music-android.pages.dev"
 
 private fun appVersion(context: android.content.Context): String = try {
     @Suppress("DEPRECATION")
@@ -54,13 +55,14 @@ private fun openUrl(context: android.content.Context, url: String) {
 @Composable
 private fun DocScaffold(
     vm: AppViewModel, title: String,
+    onBack: (() -> Unit)? = null,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 190.dp),
     ) {
-        item { SubPageHeader(vm, title) }
+        item { SubPageHeader(vm, title, onBack = onBack) }
         content()
     }
 }
@@ -236,7 +238,11 @@ fun AboutPage(vm: AppViewModel) {
                 Hairline()
                 InfoRow("技术栈", "Kotlin · Compose · Media3")
                 Hairline()
-                EntryRow(Icons.Outlined.Code, "GitHub 仓库", "github.com/XTH-LOVE/flyme-music") {
+                EntryRow(Icons.Outlined.Link, "官方网站", "flyme-music-android.pages.dev") {
+                    openUrl(context, OFFICIAL_SITE_URL)
+                }
+                Hairline(68)
+                EntryRow(Icons.Outlined.Code, "GitHub 仓库", "github.com/XTH-LOVE/FlymeMusic-Android") {
                     openUrl(context, GITHUB_URL)
                 }
                 Hairline(68)
@@ -258,6 +264,10 @@ fun AboutPage(vm: AppViewModel) {
         item { SectionTitle("协议与合规") }
         item {
             FlymeCard(Modifier.fillMaxWidth()) {
+                EntryRow(Icons.Outlined.FactCheck, "用户同意书", "首次进入时同意的条款") {
+                    vm.navigate(Screen.Consent)
+                }
+                Hairline(68)
                 EntryRow(Icons.Outlined.PrivacyTip, "隐私政策", "数据如何处理与保护") {
                     vm.navigate(Screen.Privacy)
                 }
@@ -300,8 +310,8 @@ fun AboutPage(vm: AppViewModel) {
 // ---------- 2. 隐私政策 ----------
 
 @Composable
-fun PrivacyPage(vm: AppViewModel) {
-    DocScaffold(vm, "隐私政策") {
+fun PrivacyPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
+    DocScaffold(vm, "隐私政策", onBack = onBack) {
         item {
             DocHeader(
                 "Flyme Music 隐私政策",
@@ -389,7 +399,8 @@ fun PrivacyPage(vm: AppViewModel) {
             Chapter("九、联系我们", listOf(
                 "如对本隐私政策或数据处理有任何疑问、意见或删除请求，请通过以下方式联系开发者：",
                 "· 邮箱：$CONTACT_EMAIL",
-                "· GitHub：github.com/XTH-LOVE/flyme-music（可提交 Issue）",
+                "· 官方网站：flyme-music-android.pages.dev",
+                "· GitHub：github.com/XTH-LOVE/FlymeMusic-Android（可提交 Issue）",
                 "我们会在合理期限内回复你的请求。",
             ))
         }
@@ -399,8 +410,8 @@ fun PrivacyPage(vm: AppViewModel) {
 // ---------- 3. 用户协议 ----------
 
 @Composable
-fun TermsPage(vm: AppViewModel) {
-    DocScaffold(vm, "用户协议") {
+fun TermsPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
+    DocScaffold(vm, "用户协议", onBack = onBack) {
         item {
             DocHeader(
                 "Flyme Music 用户协议",
@@ -460,7 +471,8 @@ fun TermsPage(vm: AppViewModel) {
         item {
             Chapter("七、联系我们", listOf(
                 "· 邮箱：$CONTACT_EMAIL",
-                "· GitHub：github.com/XTH-LOVE/flyme-music",
+                "· 官方网站：flyme-music-android.pages.dev",
+                "· GitHub：github.com/XTH-LOVE/FlymeMusic-Android",
             ))
         }
     }
@@ -480,7 +492,7 @@ private val LICENSES = listOf(
             "以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）授权。" +
             "依据 AGPL-3.0，你有权获取本应用中该组件的对应源代码（含移动端封装修改），" +
             "源代码可通过 GitHub 仓库 github.com/guohuiyuan/go-music-api 及" +
-            "本应用仓库 github.com/XTH-LOVE/flyme-music 获取；" +
+            "本应用仓库 github.com/XTH-LOVE/FlymeMusic-Android 获取；" +
             "如需完整对应源码，也可通过 $CONTACT_EMAIL 索取。" +
             "该组件按「现状」提供，不附带任何担保。",
     ),
@@ -950,7 +962,11 @@ fun CreditsPage(vm: AppViewModel) {
         item {
             Spacer(Modifier.height(20.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
-                EntryRow(Icons.Outlined.Code, "GitHub 仓库", "github.com/XTH-LOVE/flyme-music") {
+                EntryRow(Icons.Outlined.Link, "官方网站", "flyme-music-android.pages.dev") {
+                    openUrl(context, OFFICIAL_SITE_URL)
+                }
+                Hairline(68)
+                EntryRow(Icons.Outlined.Code, "GitHub 仓库", "github.com/XTH-LOVE/FlymeMusic-Android") {
                     openUrl(context, GITHUB_URL)
                 }
                 Hairline(68)

@@ -61,6 +61,7 @@ fun PartySettingsSection(
     onOpenPhotoMusic: (() -> Unit)? = null,
 ) {
     val c = LocalFlyme.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val settingsVer by vm.store.settingsVersion.collectAsState()
 
     var danmaku by remember(settingsVer) { mutableStateOf(vm.store.danmakuEnabled) }
@@ -246,11 +247,15 @@ fun PartySettingsSection(
                     "已做限频（每秒最多闪 3 次）与 5 分钟自动停止",
                 flash,
             ) { on ->
-                if (on && !vm.store.partyFlashAck) {
-                    showFlashWarning = true
+                if (on) {
+                    // 系统功能首次确认（含光敏提示），确认后才启用闪光灯
+                    vm.launchAfterSystemConfirm(scope, SystemGates.FLASHLIGHT) {
+                        vm.store.partyFlashAck = true
+                        flash = true; vm.store.partyFlashEnabled = true
+                        vm.toast("播放歌曲时闪光灯会随鼓点闪烁")
+                    }
                 } else {
-                    flash = on; vm.store.partyFlashEnabled = on
-                    if (on) vm.toast("播放歌曲时闪光灯会随鼓点闪烁")
+                    flash = false; vm.store.partyFlashEnabled = false
                 }
             }
             if (flash) {
@@ -282,8 +287,14 @@ fun PartySettingsSection(
                 "来回摇手机切到下一首。需连续反向摇动才触发，" +
                     "走路、放桌上一般不会误触；触发后 1.6 秒内不重复切",
                 shake,
-            ) {
-                shake = it; vm.store.shakeNextEnabled = it
+            ) { on ->
+                if (on) {
+                    vm.launchAfterSystemConfirm(scope, SystemGates.SENSORS) {
+                        shake = true; vm.store.shakeNextEnabled = true
+                    }
+                } else {
+                    shake = false; vm.store.shakeNextEnabled = false
+                }
             }
             if (shake) {
                 SliderRow(

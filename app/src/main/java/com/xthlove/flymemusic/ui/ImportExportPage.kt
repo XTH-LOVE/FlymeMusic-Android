@@ -76,12 +76,14 @@ fun ImportExportPage(vm: AppViewModel) {
         }
         val safeName = name.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "歌单" }
         pendingLabel = "歌单「$name」"
-        if (asM3u) {
-            pendingContent = PlaylistIO.playlistToM3u(name, tracks)
-            exportM3uLauncher.launch("$safeName.m3u")
-        } else {
-            pendingContent = PlaylistIO.playlistToJson(name, tracks)
-            exportJsonLauncher.launch("$safeName.json")
+        vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+            if (asM3u) {
+                pendingContent = PlaylistIO.playlistToM3u(name, tracks)
+                exportM3uLauncher.launch("$safeName.m3u")
+            } else {
+                pendingContent = PlaylistIO.playlistToJson(name, tracks)
+                exportJsonLauncher.launch("$safeName.json")
+            }
         }
     }
 
@@ -246,7 +248,9 @@ fun ImportExportPage(vm: AppViewModel) {
                     Icons.Outlined.FolderOpen, "导入歌单文件",
                     "JSON / M3U，M3U 只有歌名时会自动搜索匹配",
                 ) {
-                    importPlaylistLauncher.launch(arrayOf("*/*"))
+                    vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                        importPlaylistLauncher.launch(arrayOf("*/*"))
+                    }
                 }
             }
         }
@@ -280,15 +284,20 @@ fun ImportExportPage(vm: AppViewModel) {
                     Icons.Outlined.Upload, "导出备份",
                     "收藏、歌单、历史、设置与关注歌手（不含服务器令牌）",
                 ) {
-                    pendingLabel = "备份"
-                    pendingContent = PlaylistIO.buildBackup(vm.store, content)
-                    exportJsonLauncher.launch("flyme-music-backup.json")
+                    vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                        pendingLabel = "备份"
+                        pendingContent = PlaylistIO.buildBackup(vm.store, content)
+                        exportJsonLauncher.launch("flyme-music-backup.json")
+                    }
                 }
                 EntryRow(
                     Icons.Outlined.Download, "恢复备份",
                     "从备份 JSON 恢复，会覆盖当前数据",
                 ) {
-                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                        importBackupLauncher.launch(
+                            arrayOf("application/json", "text/plain", "*/*"))
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))

@@ -33,6 +33,9 @@ data class WeatherNow(
     val weatherCode: Int,
     val windKmh: Double,
     val observedAt: String,
+    /** 当地今日日出/日落 ISO 本地时间（daily），接口没给时为空。 */
+    val sunrise: String = "",
+    val sunset: String = "",
 ) {
     val condition: String get() = WeatherApi.conditionLabel(weatherCode)
 }
@@ -62,7 +65,8 @@ object WeatherApi {
         val url = "https://api.open-meteo.com/v1/forecast" +
             "?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature," +
-            "is_day,precipitation,weather_code,wind_speed_10m&timezone=auto"
+            "is_day,precipitation,weather_code,wind_speed_10m" +
+            "&daily=sunrise,sunset&forecast_days=1&timezone=auto"
         val root = JSONObject(Http.getChecked(url, timeoutMs = 12_000))
         val cur = root.optJSONObject("current")
             ?: throw IllegalStateException("天气接口没有返回当前天气")
@@ -77,6 +81,10 @@ object WeatherApi {
             weatherCode = cur.optInt("weather_code"),
             windKmh = cur.optDouble("wind_speed_10m"),
             observedAt = cur.optString("time"),
+            sunrise = root.optJSONObject("daily")
+                ?.optJSONArray("sunrise")?.optString(0) ?: "",
+            sunset = root.optJSONObject("daily")
+                ?.optJSONArray("sunset")?.optString(0) ?: "",
         )
     }
 

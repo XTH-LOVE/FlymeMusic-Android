@@ -218,8 +218,13 @@ private fun LyricWallpaperInner(vm: AppViewModel, track: Track) {
 
     fun setWallpaper(flag: Int, label: String) {
         val bmp = preview ?: return
-        busy = true
         scope.launch {
+            // 系统功能首次确认：确认后才设壁纸
+            if (!vm.confirmSystemFirstUse(SystemGates.WALLPAPER)) {
+                vm.toast(systemGateDeclinedText(SystemGates.WALLPAPER))
+                return@launch
+            }
+            busy = true
             val result = withContext(Dispatchers.IO) {
                 try {
                     WallpaperManager.getInstance(context)

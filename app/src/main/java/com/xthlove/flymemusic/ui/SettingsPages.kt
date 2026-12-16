@@ -128,11 +128,26 @@ fun SettingsPage(vm: AppViewModel) {
                     Text("主题", fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
                     Spacer(Modifier.height(10.dp))
                     SegmentedControl(
-                        listOf("跟随系统", "浅色", "深色"),
-                        listOf("system", "light", "dark").indexOf(darkMode).coerceAtLeast(0),
+                        listOf("跟随系统", "日升日落", "浅色", "深色"),
+                        listOf("system", "solar", "light", "dark")
+                            .indexOf(darkMode).coerceAtLeast(0),
                     ) { i ->
-                        darkMode = listOf("system", "light", "dark")[i]
+                        darkMode = listOf("system", "solar", "light", "dark")[i]
                         vm.store.darkMode = darkMode
+                    }
+                    if (darkMode == "solar") {
+                        val solar = com.xthlove.flymemusic.data.SolarTheme
+                            .stateNow(vm.store)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "现在是${solar.phase.label} · 日出 ${solar.sunriseText}" +
+                                " · 日落 ${solar.sunsetText}" +
+                                if (solar.precise) "（按天气城市）"
+                                else "（未设城市，按本地时近似；在天气电台选城市后更准）" +
+                                "。清晨暖、午间亮、黄昏橙、夜晚自动深色，" +
+                                "与封面取色可同时开。",
+                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        )
                     }
                 }
                 Row(
@@ -379,6 +394,20 @@ fun SettingsPage(vm: AppViewModel) {
 
         item { UpdateSettingsSection(vm) }
 
+        item { SectionTitle("系统功能确认") }
+        item {
+            FlymeCard(Modifier.fillMaxWidth()) {
+                EntryRow(
+                    Icons.Outlined.AdminPanelSettings, "重置首次使用确认",
+                    "定位/悬浮窗/通知/录音等已确认 ${vm.store.systemGateConfirmedCount} 项；" +
+                        "重置后各功能首次使用会重新弹说明（系统权限本身不受影响）",
+                ) {
+                    vm.store.resetSystemGates()
+                    vm.toast("已重置，首次使用系统功能时会重新确认")
+                }
+            }
+        }
+
         item { SectionTitle("数据") }
         item {
             FlymeCard(Modifier.fillMaxWidth()) {
@@ -393,6 +422,19 @@ fun SettingsPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 EntryRow(Icons.Outlined.Info, "关于 Flyme Music", "版本 0.1.5 · 原生版") {
                     vm.navigate(Screen.About)
+                }
+                EntryRow(Icons.Outlined.Link, "官方网站", "flyme-music-android.pages.dev") {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(com.xthlove.flymemusic.data.OFFICIAL_SITE),
+                            )
+                        )
+                    } catch (e: Exception) { /* 无浏览器时静默 */ }
+                }
+                EntryRow(Icons.Outlined.FactCheck, "用户同意书", "首次进入时同意的条款") {
+                    vm.navigate(Screen.Consent)
                 }
                 EntryRow(Icons.Outlined.PrivacyTip, "隐私政策", "数据如何处理与保护") {
                     vm.navigate(Screen.Privacy)
@@ -508,6 +550,7 @@ private fun GoMusicDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 fun StoragePage(vm: AppViewModel) {
     val c = LocalFlyme.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var cacheBytes by remember { mutableLongStateOf(dirSize(context.cacheDir)) }
     var exported by remember { mutableStateOf<String?>(null) }
 
@@ -575,7 +618,9 @@ fun StoragePage(vm: AppViewModel) {
         item {
             FlymeCard(Modifier.fillMaxWidth()) {
                 EntryRow(Icons.Outlined.Upload, "导出备份", "收藏、歌单、历史与设置 JSON") {
-                    exportLauncher.launch("flyme-music-backup.json")
+                    vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                        exportLauncher.launch("flyme-music-backup.json")
+                    }
                 }
                 EntryRow(
                     Icons.Outlined.Share, "分享备份",
@@ -610,7 +655,9 @@ fun StoragePage(vm: AppViewModel) {
                     }
                 }
                 EntryRow(Icons.Outlined.Download, "导入备份", "从 JSON 文件恢复") {
-                    importLauncher.launch(arrayOf("application/json", "text/plain"))
+                    vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                        importLauncher.launch(arrayOf("application/json", "text/plain"))
+                    }
                 }
             }
         }

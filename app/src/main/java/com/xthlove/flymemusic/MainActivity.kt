@@ -96,13 +96,8 @@ class MainActivity : ComponentActivity() {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
+        // 通知权限不在开机直弹：同意书后由 AppRoot 走系统功能首次确认，
+        // 用户确认才申请（见 ui/SystemGate.kt）。
         val crash = CrashLog.read(this)
         setContent {
             AppRoot()

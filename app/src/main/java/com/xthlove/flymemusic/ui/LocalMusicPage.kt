@@ -81,18 +81,33 @@ fun LocalMusicPage(vm: AppViewModel) {
                 GlassCircleButton(Icons.Outlined.Refresh, "重新扫描") {
                     if (hasPermission) scan()
                     else if (Build.VERSION.SDK_INT >= 33) {
-                        permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+                        scope.launch {
+                            if (vm.confirmSystemFirstUse(SystemGates.MEDIA_AUDIO)) {
+                                permissionLauncher.launch(
+                                    Manifest.permission.READ_MEDIA_AUDIO)
+                            } else vm.toast(systemGateDeclinedText(SystemGates.MEDIA_AUDIO))
+                        }
                     }
                 }
             }
             FlymeCard(Modifier.fillMaxWidth()) {
                 EntryRow(Icons.Outlined.FolderOpen, "导入音频文件", "从文件管理器选择 MP3/FLAC 等") {
-                    importLauncher.launch(arrayOf("audio/*"))
+                    scope.launch {
+                        if (vm.confirmSystemFirstUse(SystemGates.STORAGE_FILES)) {
+                            importLauncher.launch(arrayOf("audio/*"))
+                        } else vm.toast(systemGateDeclinedText(SystemGates.STORAGE_FILES))
+                    }
                 }
                 if (!hasPermission) {
                     EntryRow(Icons.Outlined.LibraryMusic, "扫描设备音乐", "需要音频读取权限") {
                         if (Build.VERSION.SDK_INT >= 33) {
-                            permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+                            scope.launch {
+                                if (vm.confirmSystemFirstUse(SystemGates.MEDIA_AUDIO)) {
+                                    permissionLauncher.launch(
+                                        Manifest.permission.READ_MEDIA_AUDIO)
+                                } else vm.toast(
+                                    systemGateDeclinedText(SystemGates.MEDIA_AUDIO))
+                            }
                         }
                     }
                 }

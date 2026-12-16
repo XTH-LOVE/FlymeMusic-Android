@@ -83,6 +83,13 @@ fun WeatherRadioPage(vm: AppViewModel) {
                 vm.store.putString("weatherCityLabel", label)
                 vm.store.putString("weatherLat", lat.toString())
                 vm.store.putString("weatherLon", lon.toString())
+                // 日出日落供日升日落配色优先使用（与天气同源）
+                val w = weather
+                if (w != null && w.sunrise.isNotBlank() && w.sunset.isNotBlank()) {
+                    vm.store.putString("weatherSunrise", w.sunrise)
+                    vm.store.putString("weatherSunset", w.sunset)
+                    vm.store.putString("weatherSunDate", vm.store.todayKey())
+                }
             } catch (e: Exception) {
                 message = "天气获取失败：${e.message ?: "网络异常"}"
             } finally {
@@ -222,12 +229,19 @@ fun WeatherRadioPage(vm: AppViewModel) {
                         ContextCompat.checkSelfPermission(
                             context, Manifest.permission.ACCESS_FINE_LOCATION,
                         ) == PackageManager.PERMISSION_GRANTED
-                    if (granted) locate() else permissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                        ),
-                    )
+                    scope.launch {
+                        // 系统功能首次确认：确认后才申请定位权限
+                        if (vm.confirmSystemFirstUse(SystemGates.LOCATION, granted)) {
+                            if (granted) locate() else permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                ),
+                            )
+                        } else {
+                            message = systemGateDeclinedText(SystemGates.LOCATION)
+                        }
+                    }
                 }
                 if (weather != null) {
                     Spacer(Modifier.width(12.dp))
@@ -325,7 +339,7 @@ fun WeatherRadioPage(vm: AppViewModel) {
 
 /** 系统定位：优先 getCurrentLocation（API 30+），兜底 lastKnown。 */
 @SuppressLint("MissingPermission")
-private suspend fun currentLocation(context: Context): Location? {
+internal suspend fun currentLocation(context: Context): Location? {
     val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ?: return null
     val providers = listOf(
@@ -358,7 +372,7 @@ private suspend fun currentLocation(context: Context): Location? {
 }
 
 /** 坐标 -> 城市名（系统 Geocoder，失败返回 null 显示坐标）。 */
-private suspend fun reverseGeocodeLabel(context: Context, location: Location): String? =
+internal suspend fun reverseGeocodeLabel(context: Context, location: Location): String? =
     withContext(Dispatchers.IO) {
         try {
             @Suppress("DEPRECATION")

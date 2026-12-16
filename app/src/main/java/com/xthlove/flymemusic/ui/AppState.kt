@@ -26,6 +26,7 @@ sealed interface Screen {
     data object Ai : Screen
     data object Migration : Screen
     data object About : Screen
+    data object Consent : Screen
     data object Privacy : Screen
     data object Terms : Screen
     data object Licenses : Screen
@@ -65,6 +66,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _tab = MutableStateFlow(0) // 0发现 1曲库 2统计 3我的
     val tab: StateFlow<Int> = _tab
+
+    /** 系统功能首次确认请求（AppRoot 的 SystemGateHost 统一弹窗）。 */
+    val systemGateRequest = MutableStateFlow<SystemGateRequest?>(null)
 
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast

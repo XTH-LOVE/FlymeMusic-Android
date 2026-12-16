@@ -37,13 +37,17 @@ import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 @Composable
-fun SubPageHeader(vm: AppViewModel, title: String, action: @Composable (() -> Unit)? = null) {
+fun SubPageHeader(
+    vm: AppViewModel, title: String,
+    onBack: (() -> Unit)? = null,
+    action: @Composable (() -> Unit)? = null,
+) {
     val c = LocalFlyme.current
     Row(
         Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlassCircleButton(Icons.Outlined.ArrowBack, "返回") { vm.back() }
+        GlassCircleButton(Icons.Outlined.ArrowBack, "返回") { onBack?.invoke() ?: vm.back() }
         Spacer(Modifier.width(14.dp))
         Text(title, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, color = c.ink,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -315,6 +319,7 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
     var showRename by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     val exportContext = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf("") }
     fun writeExport(uri: android.net.Uri?) {
         if (uri == null) return
@@ -363,9 +368,15 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
                         Box(
                             Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
                                 .clickable {
-                                    pendingExport = com.xthlove.flymemusic.data.PlaylistIO
-                                        .playlistToJson(playlist.name, playlist.tracks)
-                                    exportJsonLauncher.launch("${playlist.name}.json")
+                                    vm.launchAfterSystemConfirm(
+                                        scope, SystemGates.STORAGE_FILES,
+                                    ) {
+                                        pendingExport = com.xthlove.flymemusic.data
+                                            .PlaylistIO.playlistToJson(
+                                                playlist.name, playlist.tracks)
+                                        exportJsonLauncher.launch(
+                                            "${playlist.name}.json")
+                                    }
                                 }
                                 .padding(horizontal = 18.dp, vertical = 11.dp),
                         ) {
@@ -375,9 +386,15 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
                         Box(
                             Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
                                 .clickable {
-                                    pendingExport = com.xthlove.flymemusic.data.PlaylistIO
-                                        .playlistToM3u(playlist.name, playlist.tracks)
-                                    exportM3uLauncher.launch("${playlist.name}.m3u")
+                                    vm.launchAfterSystemConfirm(
+                                        scope, SystemGates.STORAGE_FILES,
+                                    ) {
+                                        pendingExport = com.xthlove.flymemusic.data
+                                            .PlaylistIO.playlistToM3u(
+                                                playlist.name, playlist.tracks)
+                                        exportM3uLauncher.launch(
+                                            "${playlist.name}.m3u")
+                                    }
                                 }
                                 .padding(horizontal = 18.dp, vertical = 11.dp),
                         ) {

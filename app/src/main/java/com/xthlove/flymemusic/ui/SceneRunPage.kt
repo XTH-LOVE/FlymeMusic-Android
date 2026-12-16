@@ -251,8 +251,17 @@ fun SceneRunPage(vm: AppViewModel) {
                             Spacer(Modifier.height(10.dp))
                             InkPillButton("授权身体活动权限") {
                                 if (Build.VERSION.SDK_INT >= 29) {
-                                    permissionLauncher.launch(
-                                        Manifest.permission.ACTIVITY_RECOGNITION)
+                                    scope.launch {
+                                        if (vm.confirmSystemFirstUse(
+                                                SystemGates.ACTIVITY)
+                                        ) {
+                                            permissionLauncher.launch(
+                                                Manifest.permission
+                                                    .ACTIVITY_RECOGNITION)
+                                        } else vm.toast(
+                                            systemGateDeclinedText(
+                                                SystemGates.ACTIVITY))
+                                    }
                                 }
                             }
                         }

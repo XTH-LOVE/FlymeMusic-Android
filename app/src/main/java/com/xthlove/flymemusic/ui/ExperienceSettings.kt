@@ -27,6 +27,7 @@ import com.xthlove.flymemusic.player.ExperienceAudioState
 import com.xthlove.flymemusic.player.VocalMode
 import com.xthlove.flymemusic.widget.FloatingLyricService
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 体验组设置区：AutoMix 无缝串烧 / 人声增强与伴奏削弱 /
@@ -37,6 +38,7 @@ import kotlinx.coroutines.delay
 fun ExperienceSettingsSection(vm: AppViewModel) {
     val c = LocalFlyme.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settingsVer by vm.store.settingsVersion.collectAsState()
 
     var autoMix by remember(settingsVer) { mutableStateOf(vm.store.autoMixEnabled) }
@@ -193,17 +195,26 @@ fun ExperienceSettingsSection(vm: AppViewModel) {
                 checked = floating,
                 onCheckedChange = { on ->
                     if (on) {
-                        vm.store.floatingLyricEnabled = true
-                        canOverlay = FloatingLyricService.canDraw(context)
-                        if (canOverlay) {
-                            floating = FloatingLyricService.start(context)
-                            if (!floating) vm.toast("悬浮窗启动失败，请重试")
-                        } else {
-                            // 先去系统设置授权，回来后自动开启
-                            floating = false
-                            overlayLauncher.launch(
-                                FloatingLyricService.overlayPermissionIntent(context)
-                            )
+                        // 系统功能首次确认：确认后才跳系统设置授权
+                        scope.launch {
+                            val can = FloatingLyricService.canDraw(context)
+                            if (vm.confirmSystemFirstUse(SystemGates.OVERLAY, can)) {
+                                vm.store.floatingLyricEnabled = true
+                                canOverlay = can
+                                if (can) {
+                                    floating = FloatingLyricService.start(context)
+                                    if (!floating) vm.toast("悬浮窗启动失败，请重试")
+                                } else {
+                                    floating = false
+                                    overlayLauncher.launch(
+                                        FloatingLyricService
+                                            .overlayPermissionIntent(context)
+                                    )
+                                }
+                            } else {
+                                floating = false
+                                vm.toast(systemGateDeclinedText(SystemGates.OVERLAY))
+                            }
                         }
                     } else {
                         floating = false

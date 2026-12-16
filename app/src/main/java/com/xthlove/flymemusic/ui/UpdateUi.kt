@@ -40,6 +40,7 @@ import com.xthlove.flymemusic.data.trafficMonthBytes
 import com.xthlove.flymemusic.data.trafficMonthKey
 import com.xthlove.flymemusic.data.updateAutoCheck
 import com.xthlove.flymemusic.data.updateLastCheckAt
+import com.xthlove.flymemusic.data.updateManifestUrl
 import com.xthlove.flymemusic.data.updateMirror
 import com.xthlove.flymemusic.data.updateSource
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,11 +148,19 @@ fun UpdateHost(vm: AppViewModel) {
                 onClick = {
                     val ready = downloaded
                     if (ready != null) {
-                        if (!AppUpdate.canInstall(context)) {
-                            vm.toast("请先允许 Flyme Music 安装应用，回来再点安装")
-                            AppUpdate.openInstallPermission(context)
-                        } else {
-                            AppUpdate.install(context, ready)
+                        scope.launch {
+                            val can = AppUpdate.canInstall(context)
+                            if (vm.confirmSystemFirstUse(
+                                    SystemGates.INSTALL_UNKNOWN, can)
+                            ) {
+                                if (!can) {
+                                    vm.toast("请先允许 Flyme Music 安装应用，回来再点安装")
+                                    AppUpdate.openInstallPermission(context)
+                                } else {
+                                    AppUpdate.install(context, ready)
+                                }
+                            } else vm.toast(
+                                systemGateDeclinedText(SystemGates.INSTALL_UNKNOWN))
                         }
                         return@TextButton
                     }
@@ -173,12 +182,19 @@ fun UpdateHost(vm: AppViewModel) {
                             } else {
                                 downloaded = file
                                 progressText = "下载完成，校验通过"
-                                if (!AppUpdate.canInstall(context)) {
-                                    vm.toast("请先允许 Flyme Music 安装应用，回来再点安装")
-                                    AppUpdate.openInstallPermission(context)
-                                } else {
-                                    AppUpdate.install(context, file)
-                                }
+                                val can = AppUpdate.canInstall(context)
+                                if (vm.confirmSystemFirstUse(
+                                        SystemGates.INSTALL_UNKNOWN, can)
+                                ) {
+                                    if (!can) {
+                                        vm.toast("请先允许 Flyme Music 安装应用，回来再点安装")
+                                        AppUpdate.openInstallPermission(context)
+                                    } else {
+                                        AppUpdate.install(context, file)
+                                    }
+                                } else vm.toast(
+                                    systemGateDeclinedText(
+                                        SystemGates.INSTALL_UNKNOWN))
                             }
                         } catch (e: Exception) {
                             errorText = "下载失败：${e.message ?: "网络异常"}。" +
@@ -218,6 +234,7 @@ fun UpdateSettingsSection(vm: AppViewModel) {
     var remind by remember(settingsVer) { mutableStateOf(vm.store.backupRemind) }
     var showSourceEdit by remember { mutableStateOf(false) }
     var showMirrorEdit by remember { mutableStateOf(false) }
+    var showManifestEdit by remember { mutableStateOf(false) }
 
     val trafficText = remember(settingsVer) {
         val cal = java.util.Calendar.getInstance()
@@ -238,7 +255,7 @@ fun UpdateSettingsSection(vm: AppViewModel) {
     FlymeCard(Modifier.fillMaxWidth()) {
         EntryRow(
             Icons.Outlined.SystemUpdate, "检查更新",
-            "当前版本 ${AppUpdate.currentVersion(LocalContext.current)} · GitHub Releases",
+            "当前版本 ${AppUpdate.currentVersion(LocalContext.current)} · GitHub + 官网双通道",
         ) { UpdateBus.request() }
         SettingSwitch(
             "自动检查更新",
@@ -249,6 +266,10 @@ fun UpdateSettingsSection(vm: AppViewModel) {
             Icons.Outlined.Link, "更新源",
             vm.store.updateSource.ifBlank { "未设置" },
         ) { showSourceEdit = true }
+        EntryRow(
+            Icons.Outlined.Link, "官网版本清单",
+            vm.store.updateManifestUrl.ifBlank { "未启用（仅 GitHub 通道）" },
+        ) { showManifestEdit = true }
         EntryRow(
             Icons.Outlined.Link, "镜像加速地址",
             vm.store.updateMirror.ifBlank { "未启用（直连 GitHub 下载）" },
@@ -282,6 +303,16 @@ fun UpdateSettingsSection(vm: AppViewModel) {
         ) { v ->
             if (v.isNotBlank()) vm.store.updateSource = v.trim()
             showSourceEdit = false
+        }
+    }
+    if (showManifestEdit) {
+        TextInputDialog(
+            "官网版本清单", "version.json 地址，留空停用官网通道",
+            vm.store.updateManifestUrl,
+            onDismiss = { showManifestEdit = false },
+        ) { v ->
+            vm.store.updateManifestUrl = v.trim()
+            showManifestEdit = false
         }
     }
     if (showMirrorEdit) {

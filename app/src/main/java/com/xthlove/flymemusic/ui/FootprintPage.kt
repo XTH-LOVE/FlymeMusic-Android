@@ -156,8 +156,15 @@ fun FootprintPage(vm: AppViewModel) {
                             else -> "授权粗略定位并记录"
                         },
                     ) {
-                        if (hasPermission) recordCurrentCity()
-                        else permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        scope.launch {
+                            if (vm.confirmSystemFirstUse(
+                                    SystemGates.LOCATION, hasPermission)
+                            ) {
+                                if (hasPermission) recordCurrentCity()
+                                else permissionLauncher.launch(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION)
+                            } else vm.toast(systemGateDeclinedText(SystemGates.LOCATION))
+                        }
                     }
                 }
                 Batch3BSwitchRow(
@@ -165,9 +172,16 @@ fun FootprintPage(vm: AppViewModel) {
                     hint = "打开且有定位权限时，切歌会顺手记一笔当前城市（15 分钟最多一次）。默认关。",
                     checked = autoRecord,
                 ) { on ->
-                    store.footprintAutoRecord = on
                     if (on && !hasPermission) {
-                        permissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        scope.launch {
+                            if (vm.confirmSystemFirstUse(SystemGates.LOCATION)) {
+                                store.footprintAutoRecord = true
+                                permissionLauncher.launch(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION)
+                            } else vm.toast(systemGateDeclinedText(SystemGates.LOCATION))
+                        }
+                    } else {
+                        store.footprintAutoRecord = on
                     }
                 }
                 Column(Modifier.padding(16.dp)) {

@@ -246,7 +246,16 @@ fun HumPlaylistPage(vm: AppViewModel) {
                                 ContextCompat.checkSelfPermission(
                                     context, Manifest.permission.RECORD_AUDIO,
                                 ) == PackageManager.PERMISSION_GRANTED -> startRecording()
-                                else -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                else -> scope.launch {
+                                    if (vm.confirmSystemFirstUse(
+                                            SystemGates.RECORD_AUDIO)
+                                    ) {
+                                        permissionLauncher.launch(
+                                            Manifest.permission.RECORD_AUDIO)
+                                    } else vm.toast(
+                                        systemGateDeclinedText(
+                                            SystemGates.RECORD_AUDIO))
+                                }
                             }
                         }
                         Spacer(Modifier.width(12.dp))

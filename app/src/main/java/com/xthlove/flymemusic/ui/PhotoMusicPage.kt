@@ -158,7 +158,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
         }
     }
 
-    fun pick() {
+    fun pickNow() {
         try {
             picker.launch(
                 PickVisualMediaRequest(
@@ -167,6 +167,16 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
             )
         } catch (_: Exception) {
             vm.toast("系统相册打不开，请检查系统图片选择器")
+        }
+    }
+
+    fun pick() {
+        scope.launch {
+            if (!vm.confirmSystemFirstUse(SystemGates.STORAGE_FILES)) {
+                vm.toast(systemGateDeclinedText(SystemGates.STORAGE_FILES))
+                return@launch
+            }
+            pickNow()
         }
     }
 

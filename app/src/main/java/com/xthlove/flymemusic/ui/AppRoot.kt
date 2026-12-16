@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -26,7 +27,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,7 +58,18 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
     val oledBlack = remember(settingsVer) { vm.store.oledBlack }
     // 全局封面取色开关（与旧「跟随歌曲取色」同一持久化键，见 Store.dynamicAccent）
     val coverTintOn = remember(settingsVer) { vm.store.dynamicAccent }
-    FlymeTheme(darkMode, oledBlack) {
+    // 日升日落：主题选「日升日落」时每分钟重算时段（清晨/午间/黄昏/夜晚），
+    // 跨时段自动切浅深与色温；坐标用天气城市，无坐标本地时近似。
+    var solarState by remember {
+        mutableStateOf(com.xthlove.flymemusic.data.SolarTheme.stateNow(vm.store))
+    }
+    LaunchedEffect(darkMode, settingsVer) {
+        while (true) {
+            solarState = com.xthlove.flymemusic.data.SolarTheme.stateNow(vm.store)
+            delay(60_000)
+        }
+    }
+    FlymeTheme(darkMode, oledBlack, solarState) {
       GlobalTintProvider(vm, coverTintOn, LocalFlyme.current.dark) {
         val c = LocalFlyme.current
         val screen by vm.screen.collectAsState()
@@ -62,6 +81,43 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         val animatorScale = rememberAnimatorScale()
         var showSplash by remember { mutableStateOf(animatorScale > 0f) }
 
+        // 首次进入同意书门禁：未同意当前条款版本时只展示同意页，
+        // 主界面不组合（不加载推荐/不发请求）；同意后持久化不再弹，
+        // 条款重大变更升 CONSENT_VERSION 后老用户重新同意。
+        var consentAgreed by remember {
+            mutableStateOf(vm.store.consentVersion >= CONSENT_VERSION)
+        }
+        if (!consentAgreed) {
+            val activity = androidx.compose.ui.platform.LocalContext.current
+                as? android.app.Activity
+            Box(Modifier.fillMaxSize()) {
+                AirBackground()
+                Box(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars),
+                ) {
+                    ConsentPage(
+                        vm, review = false,
+                        onAgree = {
+                            vm.store.consentVersion = CONSENT_VERSION
+                            vm.store.consentAcceptedAt =
+                                System.currentTimeMillis().toString()
+                            consentAgreed = true
+                        },
+                        onDisagree = { activity?.finish() },
+                    )
+                }
+                AnimatedVisibility(
+                    visible = showSplash,
+                    exit = fadeOut(tween(320)) +
+                        scaleOut(targetScale = 0.985f, animationSpec = tween(320)),
+                ) {
+                    SplashCover { showSplash = false }
+                }
+            }
+            return@GlobalTintProvider
+        }
+
         BackHandler(enabled = showPlayer) { showPlayer = false }
         BackHandler(enabled = !showPlayer && screen != Screen.Tabs) { vm.back() }
 
@@ -70,6 +126,32 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
             val tabReq = com.xthlove.flymemusic.widget.WidgetLaunch
                 .consumeTab(vm.getApplication())
             if (tabReq in 0..3) vm.setTab(tabReq)
+        }
+        // 系统功能首次确认弹窗宿主（各功能触发前统一走这里）
+        SystemGateHost(vm)
+        // 通知权限：同意书之后首次确认，确认才申请系统权限，
+        // 拒绝不再骚扰（设置可重置）；已授予直接放行不补弹。
+        val notifContext = androidx.compose.ui.platform.LocalContext.current
+        val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        ) { }
+        LaunchedEffect(Unit) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                    notifContext, android.Manifest.permission.POST_NOTIFICATIONS,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!granted &&
+                    vm.store.systemGateState(SystemGates.NOTIFICATIONS.key).isEmpty()
+                ) {
+                    if (vm.confirmSystemFirstUse(SystemGates.NOTIFICATIONS)) {
+                        notifLauncher.launch(
+                            android.Manifest.permission.POST_NOTIFICATIONS,
+                        )
+                    }
+                } else if (granted) {
+                    vm.confirmSystemFirstUse(SystemGates.NOTIFICATIONS, true)
+                }
+            }
         }
         PartyHost(vm) {
         UpdateHost(vm)
@@ -99,6 +181,9 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                 Screen.Ai -> AiPage(vm)
                 Screen.Migration -> MigrationPage(vm)
                 Screen.About -> AboutPage(vm)
+                Screen.Consent -> ConsentPage(
+                    vm, review = true, onClose = { vm.back() },
+                )
                 Screen.Privacy -> PrivacyPage(vm)
                 Screen.Terms -> TermsPage(vm)
                 Screen.Licenses -> LicensesPage(vm)
@@ -157,7 +242,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
             // 底部 dock：迷你播放器 + 浮动玻璃标签栏。
             // AI 页隐藏标签栏：输入栏只需避让迷你播放器一层，
             // 不再与双层 dock 冲突（返回靠 AI 页顶部返回钮）。
-            Column(
+            // 同意书回看页自带底部按钮栏，整层 dock 隐藏避免遮挡。
+            if (screen != Screen.Consent) Column(
                 Modifier.align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = 16.dp)
@@ -353,7 +439,7 @@ private fun MiniPlayer(vm: AppViewModel, onOpen: () -> Unit, onQueue: () -> Unit
                 .glass(24),
         ) {
             Row(
-                Modifier.fillMaxSize().padding(start = 72.dp, end = 6.dp),
+                Modifier.fillMaxSize().padding(start = 76.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -401,7 +487,7 @@ private fun MiniPlayer(vm: AppViewModel, onOpen: () -> Unit, onQueue: () -> Unit
                         modifier = Modifier.size(23.dp),
                     )
                 }
-                // 播放/暂停三角（图样式实心，无进度环）
+                // 播放/暂停三角（图样式实心；进度环绕封面，见下方）
                 Box(
                     Modifier.size(42.dp)
                         .flymeClickable(if (state.isPlaying) "暂停" else "播放") {
@@ -425,17 +511,81 @@ private fun MiniPlayer(vm: AppViewModel, onOpen: () -> Unit, onQueue: () -> Unit
                 }
             }
         }
-        // 方形大圆角封面，略向上探出条身（图样式），带柔影
+        // 方形大圆角封面，略向上探出条身（图样式），带柔影；
+        // 外绕一圈播放进度环：底环发丝色 + 取色渐变进度（圆角端点），
+        // 进度平滑推进（位置节拍间用动画补间，不跳格）。
+        val palette = LocalCoverPalette.current
+        val rawProgress = if (state.durationMs > 0) {
+            (state.positionMs.toFloat() / state.durationMs.toFloat())
+                .coerceIn(0f, 1f)
+        } else 0f
+        val progress by animateFloatAsState(
+            targetValue = rawProgress,
+            animationSpec = tween(450, easing = FastOutSlowInEasing),
+            label = "miniCoverProgress",
+        )
         Box(
-            Modifier.padding(start = 10.dp)
-                .offset(y = (-8).dp)
-                .shadow(
+            Modifier.padding(start = 8.dp)
+                .offset(y = (-10).dp)
+                .size(60.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.shadow(
                     6.dp, RoundedCornerShape(12.dp),
                     ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114),
+                ).clip(RoundedCornerShape(12.dp)),
+            ) {
+                CoverImage(state.coverUrl.ifBlank { track.coverUrl }, track.name, 52, 12)
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val strokePx = 2.6.dp.toPx()
+                val inset = strokePx / 2f + 0.5.dp.toPx()
+                val rectSize = Size(size.width - inset * 2, size.height - inset * 2)
+                val corner = CornerRadius(15.dp.toPx(), 15.dp.toPx())
+                // 底环
+                drawRoundRect(
+                    color = c.ink.copy(alpha = if (c.dark) 0.22f else 0.12f),
+                    topLeft = Offset(inset, inset), size = rectSize,
+                    cornerRadius = corner,
+                    style = Stroke(width = strokePx),
                 )
-                .clip(RoundedCornerShape(12.dp)),
-        ) {
-            CoverImage(state.coverUrl.ifBlank { track.coverUrl }, track.name, 52, 12)
+                if (progress > 0.001f) {
+                    // 圆角矩形周长路径，从顶部中央起顺时针取进度段
+                    val path = Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = inset, top = inset,
+                                right = inset + rectSize.width,
+                                bottom = inset + rectSize.height,
+                                cornerRadius = corner,
+                            ),
+                        )
+                    }
+                    val measure = PathMeasure()
+                    measure.setPath(path, false)
+                    val segment = Path()
+                    // PathMeasure 起点在左上圆角后；旋转起点到顶部中央：
+                    // 先取 [start, length] 再补 [0, ...]，视觉上从顶部出发
+                    val length = measure.length
+                    val startAt = length * 0.375f
+                    val drawLen = length * progress
+                    if (drawLen <= length - startAt) {
+                        measure.getSegment(startAt, startAt + drawLen, segment, true)
+                    } else {
+                        measure.getSegment(startAt, length, segment, true)
+                        measure.getSegment(0f, drawLen - (length - startAt), segment, false)
+                    }
+                    drawPath(
+                        path = segment,
+                        brush = Brush.sweepGradient(
+                            listOf(palette.deep, palette.accent, palette.deep),
+                            center = Offset(size.width / 2, size.height / 2),
+                        ),
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+            }
         }
     }
 }

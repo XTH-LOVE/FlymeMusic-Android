@@ -205,7 +205,12 @@ fun AiPage(vm: AppViewModel) {
         val granted = androidx.core.content.ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (granted) startListening() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        scope.launch {
+            if (vm.confirmSystemFirstUse(SystemGates.RECORD_AUDIO, granted)) {
+                if (granted) startListening()
+                else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            } else vm.toast(systemGateDeclinedText(SystemGates.RECORD_AUDIO))
+        }
     }
 
     fun scheduleContinuousListen() {
@@ -482,7 +487,11 @@ fun AiPage(vm: AppViewModel) {
                     InsetIconButton(
                         icon = Icons.Outlined.AddPhotoAlternate, desc = "添加图片",
                         visualSize = 38, touchSize = 42, iconSize = 19,
-                    ) { imagePicker.launch("image/*") }
+                    ) {
+                        vm.launchAfterSystemConfirm(scope, SystemGates.STORAGE_FILES) {
+                            imagePicker.launch("image/*")
+                        }
+                    }
                 }
                 InsetIconButton(
                     icon = if (listening) Icons.Outlined.StopCircle else Icons.Outlined.Mic,
@@ -493,7 +502,7 @@ fun AiPage(vm: AppViewModel) {
                     if (listening) {
                         speechRecognizer?.stopListening(); listening = false
                     } else {
-                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        requestListen()
                     }
                 }
                 Box(Modifier.weight(1f).padding(vertical = 9.dp)) {

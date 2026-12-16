@@ -720,18 +720,19 @@ fun TrackRow(
                 mergeDescendants = false,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverImage(coverUrl, track.name, 48, 10)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.name, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+            Text(track.name, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
                 color = if (isCurrent) c.accentColor(tint) else c.ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(1.dp))
             Text(
                 if (track.album.isNotBlank()) "${track.artistText} · ${track.album}" else track.artistText,
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 12.sp, lineHeight = 17.sp, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         // 收藏/更多：36dp inset 圆钮视觉、48dp 触摸；收藏选中墨色填充

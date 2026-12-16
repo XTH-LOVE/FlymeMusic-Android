@@ -29,6 +29,8 @@ import coil.ImageLoader
 import coil.compose.LocalImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.xthlove.flymemusic.data.SolarPhase
+import com.xthlove.flymemusic.data.SolarState
 import java.io.File
 
 /** 设计 token，与网页版 liquid-air 一致；深色为同语言反转版。 */
@@ -69,6 +71,29 @@ val LocalFlyme = staticCompositionLocalOf { LightColors }
 data class GlobalTint(val palette: CoverPalette, val strength: Float)
 
 val LocalGlobalTint = compositionLocalOf<GlobalTint?> { null }
+
+/**
+ * 日升日落状态（设置主题选「日升日落」时 AppRoot 每分钟刷新注入）：
+ * 清晨暖、午间亮、黄昏橙、夜晚深。与全局封面取色共存——
+ * 封面取色管背景晕染与选中态，太阳色温只做一层淡淡色温罩，
+ * 两者叠加不打架（取色开启时色温罩自动减弱）。
+ */
+val LocalSolarState = compositionLocalOf<SolarState?> { null }
+
+/** 各时段色温罩颜色（低 alpha 使用，不抢内容）。 */
+fun SolarPhase.washColor(): Color = when (this) {
+    SolarPhase.DAWN -> Color(0xFFFFC98A)
+    SolarPhase.DAY -> Color(0xFFFFF3D6)
+    SolarPhase.DUSK -> Color(0xFFFF9E64)
+    SolarPhase.NIGHT -> Color(0xFF2A3550)
+}
+
+fun SolarPhase.washAlpha(): Float = when (this) {
+    SolarPhase.DAWN -> 0.16f
+    SolarPhase.DAY -> 0.05f
+    SolarPhase.DUSK -> 0.18f
+    SolarPhase.NIGHT -> 0.14f
+}
 
 /**
  * 当前曲调色盘的单一来源：AppRoot 统一计算并缓存（切歌只 morph 一次），
@@ -149,13 +174,20 @@ fun FlymeColors.highlightBorderBrush(): Brush = Brush.verticalGradient(
 )
 
 @Composable
-fun FlymeTheme(mode: String, oledBlack: Boolean = false, content: @Composable () -> Unit) {
+fun FlymeTheme(
+    mode: String,
+    oledBlack: Boolean = false,
+    solar: SolarState? = null,
+    content: @Composable () -> Unit,
+) {
     val dark = when (mode) {
         "dark" -> true
         "light" -> false
+        // 日升日落：夜晚深色，其余浅色（色温由 AirBackground 色温罩承担）
+        "solar" -> solar?.phase?.dark ?: isSystemInDarkTheme()
         else -> isSystemInDarkTheme()
     }
-    val colors = when {
+    val baseColors = when {
         // OLED：纯黑底省电；卡面与纯黑拉开一档 + 发丝边加强，避免卡片融进背景
         dark && oledBlack -> DarkColors.copy(
             air = Color(0xFF000000), surface = Color(0xF20E0E11),
@@ -165,6 +197,25 @@ fun FlymeTheme(mode: String, oledBlack: Boolean = false, content: @Composable ()
         dark -> DarkColors
         else -> LightColors
     }
+    // 日升日落色温：底/卡/玻璃向时段色微染（清晨暖、黄昏橙、夜晚沉蓝），
+    // 幅度克制不改对比度口径；OLED 纯黑不染（省电优先）。
+    val colors = if (mode == "solar" && solar != null &&
+        !(dark && oledBlack)
+    ) {
+        val wash = solar.phase.washColor()
+        val k = when (solar.phase) {
+            SolarPhase.DAWN -> 0.10f
+            SolarPhase.DAY -> 0.03f
+            SolarPhase.DUSK -> 0.12f
+            SolarPhase.NIGHT -> 0.10f
+        }
+        baseColors.copy(
+            air = lerp(baseColors.air, wash, k),
+            surface = lerp(baseColors.surface, wash, k * 0.5f),
+            inset = lerp(baseColors.inset, wash, k * 0.7f),
+            glass = lerp(baseColors.glass, wash, k * 0.5f),
+        )
+    } else baseColors
     // Material3 scheme 与 token 全对齐：对话框/菜单/开关等系统组件在深色/OLED 下不串色
     val scheme = if (dark) darkColorScheme(
         primary = colors.ink, onPrimary = Color(0xFF111114), background = colors.air,
@@ -222,6 +273,7 @@ fun FlymeTheme(mode: String, oledBlack: Boolean = false, content: @Composable ()
         LocalDensity provides capped,
         LocalImageLoader provides imageLoader,
         LocalFlymeWindowSize provides windowSize,
+        LocalSolarState provides if (mode == "solar") solar else null,
     ) {
         MaterialTheme(colorScheme = scheme, typography = typography, content = content)
     }
@@ -237,6 +289,7 @@ fun FlymeTheme(mode: String, oledBlack: Boolean = false, content: @Composable ()
 fun AirBackground(modifier: Modifier = Modifier) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current?.takeIf { !c.dark && it.strength > 0.01f }
+    val solarState = LocalSolarState.current
     // OLED 纯黑：不画 mesh 色晕（省电且黑得纯粹）；其余模式保留空气感
     val oled = c.dark && c.air == Color(0xFF000000)
     val base = if (tint != null) lerp(c.air, tint.palette.bgMid, tint.strength * 0.85f) else c.air
@@ -282,6 +335,22 @@ fun AirBackground(modifier: Modifier = Modifier) {
                     startY = 0f, endY = size.height * 0.5f,
                 )
             )
+            // 日升日落色温罩：与封面取色叠加共存，取色开启时减弱一半
+            val solar = solarState
+            if (solar != null) {
+                val alpha = solar.phase.washAlpha() *
+                    (if (tint != null) 0.5f else 1f)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            solar.phase.washColor().copy(alpha = alpha),
+                            solar.phase.washColor().copy(alpha = alpha * 0.35f),
+                            solar.phase.washColor().copy(alpha = 0f),
+                        ),
+                        startY = 0f, endY = size.height,
+                    )
+                )
+            }
         }
     }
 }

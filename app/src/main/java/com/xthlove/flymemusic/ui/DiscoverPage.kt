@@ -119,11 +119,12 @@ private fun SectionHeader(
 ) {
     val c = LocalFlyme.current
     Row(
-        Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold,
-            color = c.ink, modifier = Modifier.weight(1f))
+        Text(title, fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
+            color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f))
         if (onSwap != null) SwapPillButton(swapBusy, onClick = onSwap)
         if (action != null && onAction != null) {
             Box(
@@ -453,8 +454,8 @@ fun DiscoverPage(vm: AppViewModel) {
         item {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Text(dateText, fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2)
-                    Text("今日聆听", fontSize = 33.sp, lineHeight = 42.sp, fontWeight = FontWeight.Bold, color = c.ink)
+                    Text(dateText, fontSize = 14.sp, lineHeight = 20.sp, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("今日聆听", fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, color = c.ink, maxLines = 1)
                 }
                 GlassCircleButton(Icons.Outlined.Search, "搜索") { vm.setTab(1) }
                 Spacer(Modifier.width(10.dp))
@@ -469,6 +470,58 @@ fun DiscoverPage(vm: AppViewModel) {
 
         when (segment) {
             0 -> {
+                item {
+                    // 天气电台卡：首页最上面（头部下方首位），真实天气点按开播
+                    Spacer(Modifier.height(4.dp))
+                    HomeWeatherCard(vm)
+                }
+                item {
+            // 每日推荐 + 私人 FM 固定入口（天气卡下方、推荐歌曲上方）
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentDaily) }) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.ink),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "${cal.get(Calendar.DAY_OF_MONTH)}",
+                                fontSize = 20.sp, lineHeight = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (c.dark) Color(0xFF111114) else Color.White,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("每日推荐", fontSize = 16.sp, lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(2.dp))
+                            Text("今日 30 首", fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentFm) }) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.inset),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Outlined.Radio, null, tint = c.ink) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("私人 FM", fontSize = 16.sp, lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(2.dp))
+                            Text("无限续播", fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+                }
                 item {
                     SectionHeader(
                         "推荐歌曲", swapBusy = songSwapping,
@@ -511,10 +564,11 @@ fun DiscoverPage(vm: AppViewModel) {
                                 ) {
                                     CoverImage(vm.coverOf(t), t.name, 104, 18)
                                     Spacer(Modifier.height(7.dp))
-                                    Text(t.name, fontSize = 14.sp, lineHeight = 18.sp,
+                                    Text(t.name, fontSize = 14.sp, lineHeight = 20.sp,
                                         fontWeight = FontWeight.SemiBold, color = c.ink,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(t.artistText, fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                                    Spacer(Modifier.height(1.dp))
+                                    Text(t.artistText, fontSize = 12.sp, lineHeight = 17.sp, color = c.ink2,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -557,46 +611,6 @@ fun DiscoverPage(vm: AppViewModel) {
                             }
                         }
                     }
-                }
-                item {
-            // 每日推荐 + 私人 FM 固定入口
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentDaily) }) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.ink),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "${cal.get(Calendar.DAY_OF_MONTH)}",
-                                fontSize = 20.sp, lineHeight = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (c.dark) Color(0xFF111114) else Color.White,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("每日推荐", fontSize = 16.sp, lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink)
-                            Text("今日 30 首", fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2)
-                        }
-                    }
-                }
-                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentFm) }) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.inset),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Outlined.Radio, null, tint = c.ink) }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("私人 FM", fontSize = 16.sp, lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink)
-                            Text("无限续播", fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2)
-                        }
-                    }
-                }
-            }
                 }
                 item {
                     // 今日电台 / AI 为你开播：心情场景一键开播（真实歌曲池抽队列）
@@ -843,10 +857,10 @@ fun PlaylistCard(p: PlaylistSummary, fill: Boolean = false, onClick: () -> Unit)
             CoverImage(p.coverUrl, p.name, if (fill) 150 else 126, 16)
             Spacer(Modifier.height(10.dp))
             Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp)
+                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
             Text(
                 if (p.playCount > 0) "播放 ${formatCount(p.playCount)}" else "${p.trackCount} 首",
-                fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
+                fontSize = 12.sp, lineHeight = 17.sp, color = c.ink3,
             )
         }
     }

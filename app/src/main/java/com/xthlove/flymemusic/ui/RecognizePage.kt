@@ -192,8 +192,12 @@ fun RecognizePage(vm: AppViewModel) {
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (granted) startRecording()
-        else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        scope.launch {
+            if (vm.confirmSystemFirstUse(SystemGates.RECORD_AUDIO, granted)) {
+                if (granted) startRecording()
+                else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else message = systemGateDeclinedText(SystemGates.RECORD_AUDIO)
+        }
     }
 
     fun recognize() {
@@ -332,7 +336,11 @@ fun RecognizePage(vm: AppViewModel) {
                             }
                             Box(
                                 Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
-                                    .clickable { saveWavLauncher.launch("flyme-recording.wav") }
+                                    .clickable {
+                                        vm.launchAfterSystemConfirm(
+                                            scope, SystemGates.STORAGE_FILES,
+                                        ) { saveWavLauncher.launch("flyme-recording.wav") }
+                                    }
                                     .padding(horizontal = 20.dp, vertical = 12.dp),
                             ) {
                                 Text("保存录音", fontSize = 15.sp, lineHeight = 19.sp,
