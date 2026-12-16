@@ -183,7 +183,7 @@ private fun DanmakuLine(
 }
 
 /**
- * 歌词页底部快速开关（与翻译/罗马音/舞台同排）。
+ * 歌词页底部快速开关（与翻译/罗马音同排）。
  * PlayerPage 的 PlayerIconAction 是 private，这里自带同款玻璃圆钮
  * 样式（42dp 视觉 / 48dp 触摸），避免改共享组件可见性。
  */

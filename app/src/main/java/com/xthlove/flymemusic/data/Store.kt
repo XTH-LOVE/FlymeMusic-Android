@@ -216,10 +216,6 @@ class Store(context: Context) {
     var beatPulse: Boolean
         get() = getBoolean("beatPulse", true)
         set(v) = putBoolean("beatPulse", v)
-    /** 歌词舞台模式（提词器大字 + 封面虚化背景），记住上次选择。 */
-    var lyricStageMode: Boolean
-        get() = getBoolean("lyricStageMode", false)
-        set(v) = putBoolean("lyricStageMode", v)
     /**
      * 按专辑封面定全局颜色（原「跟随歌曲取色」实验开关合并至此，
      * 沿用同一键，老用户开关状态不丢）：浅色模式下全站随当前封面取色，

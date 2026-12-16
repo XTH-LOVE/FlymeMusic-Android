@@ -25,12 +25,13 @@ import kotlin.random.Random
  * 房间状态 = 一份可编码的同步快照：
  * 房间号 + 房间名 + 房主昵称 + 同步序号 seq + 队列 + 当前下标 +
  * 锚点时刻（墙钟）+ 锚点处进度 + 播放/暂停状态。
- * 两种载体编码同一份快照：
+ * 载体（同一份快照）：
+ * - 短口令 [SceneTogetherShortCode]：6 位字母数字，快照存官网
+ *   Cloudflare（/api/together），输入短口令即可加入，成员还会
+ *   自动轮询房主同步更新，不用反复粘贴；
  * - 链接 [SceneTogetherLink]：JSON→GZIP→Base64Url，带完整歌名/封面；
- * - 口令 [SceneTogetherCode]：紧凑二进制→Crockford Base32 分组，
- *   只带音源+歌曲 id+时长（歌名加入时联网补全，见 hydrate），
- *   队列越长口令越长——无服务器时口令必须自己承载房间信息，
- *   做不到 6 位短码，页面如实说明。
+ * - 长口令 [SceneTogetherCode]：紧凑二进制→Base32，短口令服务
+ *   不可用时的离线兜底（旧长链接/长口令照常兼容解析）。
  *
  * 同步模型：加入方按「现在-锚点」推算应播位置并跳过去，
  * 之后每 2 秒漂移校正（>1.5 秒 seek、下标不同切歌）。
@@ -371,6 +372,56 @@ object SceneTogetherCode {
     }
 }
 
+
+/**
+ * 短口令：6 位字母数字。房间快照（链接 payload）存官网 Cloudflare
+ * Pages 的 /api/together（KV，24 小时过期），对方输入 6 位口令
+ * 即可加入；房主同步更新写回同一口令，成员自动轮询跟随。
+ * 服务不可用（未绑 KV/断网）返回 null，页面回落长链接/长口令。
+ */
+object SceneTogetherShortCode {
+    const val API = "https://flyme-music-android.pages.dev/api/together"
+    private val CODE_RE = Regex("^[A-Z0-9]{6}$")
+
+    /** 归一化用户输入：去空格横线、大写、易混字符纠正；非 6 位返回空。 */
+    fun normalize(text: String): String {
+        val cleaned = text.uppercase().filter { it.isLetterOrDigit() }
+            .map { when (it) { 'O' -> '0'; 'I', 'L' -> '1'; else -> it } }
+            .joinToString("")
+        return if (CODE_RE.matches(cleaned)) cleaned else ""
+    }
+
+    fun isShortCode(text: String): Boolean = normalize(text).isNotEmpty()
+
+    /** 发布/更新快照，返回 6 位口令；传 existingCode 时写回同一口令。 */
+    suspend fun publish(room: SceneTogetherRoom, existingCode: String = ""): String? {
+        return try {
+            val body = JSONObject().apply {
+                put("payload", SceneTogetherLink.encode(room))
+                if (existingCode.isNotBlank()) put("code", existingCode)
+            }
+            val resp = Http.postJson(API, body.toString(), timeoutMs = 12_000)
+            val code = JSONObject(resp).optString("code").uppercase()
+            code.takeIf { CODE_RE.matches(it) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 按短口令取房间快照；口令不存在/过期/服务不可用返回 null。 */
+    suspend fun fetch(code: String): SceneTogetherRoom? {
+        val normalized = normalize(code)
+        if (normalized.isEmpty()) return null
+        return try {
+            val resp = Http.get("$API?code=$normalized", timeoutMs = 12_000)
+            val payload = JSONObject(resp).optString("payload")
+            if (payload.isBlank()) null else SceneTogetherLink.decode(payload)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
 /** 成员本地登记的持久化（按房间号存 Store，不改 Store.kt）。 */
 object SceneTogetherMembersStore {
     private fun key(roomId: String) = "sceneTogetherMembers:$roomId"
@@ -411,6 +462,14 @@ object SceneTogetherMembersStore {
  * [state]：room/role/members/silent/lastSyncSeq 即共听状态，
  * 不要另建一套。离开页面会话继续（客人漂移校正），退出房间才停。
  */
+data class TogetherChatMsg(
+    val nickname: String, val text: String, val atMs: Long, val mine: Boolean = false,
+)
+
+data class TogetherRequest(
+    val nickname: String, val trackIndex: Int, val trackName: String, val atMs: Long,
+)
+
 object SceneTogetherSession {
     data class State(
         val room: SceneTogetherRoom? = null,
@@ -423,6 +482,15 @@ object SceneTogetherSession {
         val status: String = "",
         /** 静默共听：照常校正同步，但不更新状态文案、不打扰（页面据此不弹提示）。 */
         val silent: Boolean = false,
+        /** 6 位短口令（Supabase 实时房间 / 官网存快照）；空表示只用长链接/长口令。 */
+        val shortCode: String = "",
+        /** Supabase Realtime 是否已连接（实时同步中）。 */
+        val realtime: Boolean = false,
+        val realtimeStatus: String = "",
+        /** 房间聊天/表情（实时广播，本地保留最近 100 条）。 */
+        val chat: List<TogetherChatMsg> = emptyList(),
+        /** 成员点歌/切歌申请（房主可见，可一键播放）。 */
+        val requests: List<TogetherRequest> = emptyList(),
     ) {
         val isInRoom: Boolean get() = room != null
         val isHost: Boolean get() = role == SceneTogetherRole.HOST
@@ -436,6 +504,75 @@ object SceneTogetherSession {
     val state: StateFlow<State> = _state
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
+    private var hostWatchJob: Job? = null
+    private var storeRef: Store? = null
+    private var playerRef: PlayerController? = null
+
+    /** 页面进房前注入 Store（Supabase 配置读取）；可重复调用。 */
+    fun attachStore(store: Store) { storeRef = store }
+
+    /** 启动 Supabase 实时通道（失败自动重连，会话层另有 KV/长链接兜底）。 */
+    private fun startRealtime(code: String, nickname: String, role: SceneTogetherRole) {
+        if (code.isBlank()) return
+        TogetherRealtime.start(
+            store = storeRef, code = code, nickname = nickname, role = role,
+            onStateRoom = { room ->
+                scope.launch {
+                    val cur = _state.value
+                    if (cur.role == SceneTogetherRole.GUEST &&
+                        room.syncSeq > cur.lastSyncSeq
+                    ) {
+                        playerRef?.let { applySyncUpdate(it, room) }
+                    }
+                }
+            },
+            onPresence = { online ->
+                scope.launch {
+                    val cur = _state.value
+                    if (cur.room == null || online.isEmpty()) return@launch
+                    val local = cur.members.filter { it.origin == "本地登记" }
+                    _state.value = cur.copy(
+                        members = online.sortedBy {
+                            if (it.role == SceneTogetherRole.HOST) 0 else 1
+                        } + local,
+                    )
+                }
+            },
+            onRequestState = {
+                if (_state.value.isHost) _state.value.room else null
+            },
+            onEvent = { event, payload ->
+                scope.launch { handleRoomEvent(event, payload) }
+            },
+        )
+        scope.launch {
+            TogetherRealtime.state.collect { rt ->
+                val cur = _state.value
+                if (cur.room != null) {
+                    _state.value = cur.copy(
+                        realtime = rt.connected, realtimeStatus = rt.status)
+                }
+            }
+        }
+    }
+
+    /** 房主监听本地播放变化（切歌/暂停/继续）自动实时广播。 */
+    private fun startHostWatch(player: PlayerController) {
+        hostWatchJob?.cancel()
+        hostWatchJob = scope.launch {
+            var lastKey = player.state.value.current?.key
+            var lastPlaying = player.state.value.isPlaying
+            while (true) {
+                delay(1_500)
+                if (!_state.value.isHost) break
+                val s = player.state.value
+                if (s.current?.key != lastKey || s.isPlaying != lastPlaying) {
+                    lastKey = s.current?.key; lastPlaying = s.isPlaying
+                    if (!s.loading) hostSync(player)
+                }
+            }
+        }
+    }
 
     /** 创建房间（房主）：以当前队列建房，返回房间快照供生成链接/口令。 */
     fun createAsHost(
@@ -449,13 +586,18 @@ object SceneTogetherSession {
         val me = SceneTogetherMember(
             nickname.ifBlank { "房主" }, SceneTogetherRole.HOST,
             System.currentTimeMillis(), "本机（我）")
+        playerRef = player
         _state.value = State(
             room = room, role = SceneTogetherRole.HOST,
             myNickname = me.nickname, members = listOf(me),
             joinedAtMs = System.currentTimeMillis(),
-            status = "房间已创建，把链接或口令发给朋友",
+            status = "房间已创建，把短口令发给朋友",
             silent = _state.value.silent,
+            shortCode = room.roomId,
         )
+        startRealtime(room.roomId, me.nickname, SceneTogetherRole.HOST)
+        TogetherRealtime.broadcastState(room)
+        startHostWatch(player)
         return room
     }
 
@@ -472,9 +614,14 @@ object SceneTogetherSession {
         _state.value = cur.copy(
             room = room,
             status = if (cur.silent) cur.status
-                else "已生成同步更新 #${room.syncSeq}，发给成员跟随",
+                else "已同步 #${room.syncSeq}（实时广播给成员）",
         )
+        TogetherRealtime.broadcastState(room)
         return room
+    }
+
+    fun setShortCode(code: String) {
+        if (code.isNotBlank()) _state.value = _state.value.copy(shortCode = code)
     }
 
     /**
@@ -512,7 +659,7 @@ object SceneTogetherSession {
     }
 
     /** 加入房间（客人）：对齐进度播放并启动漂移校正。 */
-    fun join(player: PlayerController, room: SceneTogetherRoom, nickname: String) {
+    fun join(player: PlayerController, room: SceneTogetherRoom, nickname: String, shortCode: String = "") {
         val silent = _state.value.silent
         job?.cancel(); job = null
         val now = System.currentTimeMillis()
@@ -521,13 +668,44 @@ object SceneTogetherSession {
         val host = SceneTogetherMember(
             room.hostName.ifBlank { "房主" }, SceneTogetherRole.HOST,
             room.anchorAtMs, "链接携带")
+        playerRef = player
         _state.value = State(
             room = room, role = SceneTogetherRole.GUEST,
             myNickname = me.nickname, members = listOf(host, me),
             joinedAtMs = now, silent = silent,
+            shortCode = shortCode.ifBlank { room.roomId },
             status = "已加入，正在与房主进度对齐",
         )
+        startRealtime(
+            shortCode.ifBlank { room.roomId }, me.nickname, SceneTogetherRole.GUEST)
         startGuestSync(player, room)
+    }
+
+    /**
+     * 仅凭 6 位口令经 Supabase 实时通道加入：进频道索取房主状态，
+     * 最多等 8 秒；超时/连不上返回 false，页面回落官网 KV 快照。
+     */
+    suspend fun joinByCode(
+        player: PlayerController, code: String, nickname: String,
+    ): Boolean {
+        val normalized = SceneTogetherShortCode.normalize(code)
+        if (normalized.isEmpty()) return false
+        playerRef = player
+        val received = kotlinx.coroutines.CompletableDeferred<SceneTogetherRoom?>()
+        TogetherRealtime.start(
+            store = storeRef, code = normalized,
+            nickname = nickname.ifBlank { "我" }, role = SceneTogetherRole.GUEST,
+            onStateRoom = { room -> if (!received.isCompleted) received.complete(room) },
+            onPresence = { },
+            onRequestState = { null },
+        )
+        val room = kotlinx.coroutines.withTimeoutOrNull(8_000) { received.await() }
+        if (room == null) {
+            TogetherRealtime.stop()
+            return false
+        }
+        join(player, room, nickname, normalized)
+        return true
     }
 
     /**
@@ -541,7 +719,7 @@ object SceneTogetherSession {
             cur.room.roomId == room.roomId
         if (sameRoom && room.syncSeq <= cur.lastSyncSeq) return false
         if (!sameRoom) {
-            join(player, room, cur.myNickname)
+            join(player, room, cur.myNickname, cur.shortCode)
             return true
         }
         _state.value = cur.copy(
@@ -570,8 +748,30 @@ object SceneTogetherSession {
             }
         }
         job = scope.launch {
+            var pollTick = 0
             while (true) {
                 delay(2_000)
+                // 短口令成员：每约 6 秒拉一次官网快照，房主同步更新自动跟随
+                pollTick++
+                val code = _state.value.shortCode
+                if (code.isNotBlank() && pollTick % 3 == 0 &&
+                    _state.value.role == SceneTogetherRole.GUEST
+                ) {
+                    val fresh = SceneTogetherShortCode.fetch(code)
+                    val curRoom = _state.value.room
+                    if (fresh != null && curRoom != null &&
+                        fresh.roomId == curRoom.roomId &&
+                        fresh.syncSeq > curRoom.syncSeq
+                    ) {
+                        _state.value = _state.value.copy(
+                            room = fresh,
+                            status = if (_state.value.silent) _state.value.status
+                                else "已自动跟随房主同步更新 #${fresh.syncSeq}",
+                        )
+                        startGuestSync(player, fresh)
+                        break
+                    }
+                }
                 val cur = _state.value.room ?: break
                 if (_state.value.role != SceneTogetherRole.GUEST) break
                 if (!cur.playing) continue
@@ -604,6 +804,87 @@ object SceneTogetherSession {
             // 静默共听：只计数，不改状态文案
             status = if (cur.silent) cur.status else status,
         )
+    }
+
+    private fun handleRoomEvent(event: String, payload: org.json.JSONObject) {
+        val cur = _state.value
+        if (cur.room == null) return
+        when (event) {
+            "chat", "emoji" -> {
+                val msg = TogetherChatMsg(
+                    nickname = payload.optString("nickname").ifBlank { "成员" },
+                    text = payload.optString("text"),
+                    atMs = payload.optLong("at", System.currentTimeMillis()),
+                )
+                if (msg.text.isBlank()) return
+                _state.value = cur.copy(chat = (cur.chat + msg).takeLast(100))
+            }
+            "request_track" -> {
+                if (!cur.isHost) return
+                val req = TogetherRequest(
+                    nickname = payload.optString("nickname").ifBlank { "成员" },
+                    trackIndex = payload.optInt("index", -1),
+                    trackName = payload.optString("name"),
+                    atMs = System.currentTimeMillis(),
+                )
+                _state.value = cur.copy(
+                    requests = (cur.requests + req).takeLast(20),
+                    status = if (cur.silent) cur.status
+                        else "${req.nickname} 点歌《${req.trackName}》",
+                )
+            }
+        }
+    }
+
+    /** 发送聊天/表情（实时广播 + 本地入列）。 */
+    fun sendChat(text: String) {
+        val cur = _state.value
+        val t = text.trim()
+        if (t.isBlank() || cur.room == null) return
+        val msg = TogetherChatMsg(cur.myNickname, t, System.currentTimeMillis(), mine = true)
+        _state.value = cur.copy(chat = (cur.chat + msg).takeLast(100))
+        TogetherRealtime.broadcastEvent(
+            if (t.length <= 4 && t.any { it.code > 0x2000 }) "emoji" else "chat",
+            org.json.JSONObject().apply {
+                put("nickname", cur.myNickname); put("text", t)
+                put("at", msg.atMs)
+            },
+        )
+    }
+
+    /** 成员申请切到队列某首（房主收到申请后一键播放）。 */
+    fun requestTrack(index: Int) {
+        val cur = _state.value
+        val track = cur.room?.tracks?.getOrNull(index) ?: return
+        if (cur.isHost) return
+        TogetherRealtime.broadcastEvent(
+            "request_track",
+            org.json.JSONObject().apply {
+                put("nickname", cur.myNickname); put("index", index)
+                put("name", track.name)
+            },
+        )
+        _state.value = cur.copy(
+            status = if (cur.silent) cur.status else "已向房主点歌《${track.name}》")
+    }
+
+    /** 房主批准点歌：切到该曲并实时广播新状态。 */
+    fun approveRequest(player: PlayerController, request: TogetherRequest) {
+        val cur = _state.value
+        val room = cur.room ?: return
+        if (!cur.isHost) return
+        if (request.trackIndex in room.tracks.indices) {
+            player.playQueue(room.tracks, request.trackIndex)
+        }
+        _state.value = cur.copy(requests = cur.requests - request)
+        scope.launch {
+            delay(600)
+            hostSync(player)
+        }
+    }
+
+    fun dismissRequest(request: TogetherRequest) {
+        _state.value = _state.value.copy(requests = _state.value.requests - request)
     }
 
     /** 本地登记一位成员（无服务器，只能手动记；重复昵称不重复加）。 */
@@ -643,6 +924,8 @@ object SceneTogetherSession {
     /** 退出房间：停校正、清成员；当前播放不受影响。 */
     fun leave() {
         job?.cancel(); job = null
+        hostWatchJob?.cancel(); hostWatchJob = null
+        TogetherRealtime.stop()
         _state.value = State(silent = _state.value.silent)
     }
 

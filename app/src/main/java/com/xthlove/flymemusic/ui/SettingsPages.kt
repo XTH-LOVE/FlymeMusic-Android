@@ -114,6 +114,7 @@ fun SettingsPage(vm: AppViewModel) {
     var quality by remember(settingsVer) { mutableIntStateOf(vm.store.qualityBr) }
     var showApiEdit by remember { mutableStateOf(false) }
     var showGoEdit by remember { mutableStateOf(false) }
+    var showSupabaseEdit by remember { mutableStateOf(false) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -376,6 +377,10 @@ fun SettingsPage(vm: AppViewModel) {
                 ) {
                     showGoEdit = true
                 }
+                EntryRow(
+                    Icons.Outlined.Groups, "一起听实时同步（Supabase）",
+                    com.xthlove.flymemusic.data.SupabaseTogetherConfig.url(vm.store),
+                ) { showSupabaseEdit = true }
                 EntryRow(Icons.Outlined.Link, "GD 接口地址", vm.store.gdApiBase) {
                     showApiEdit = true
                 }
@@ -473,6 +478,9 @@ fun SettingsPage(vm: AppViewModel) {
 
     if (showGoEdit) {
         GoMusicDialog(vm) { showGoEdit = false }
+    }
+    if (showSupabaseEdit) {
+        SupabaseTogetherDialog(vm) { showSupabaseEdit = false }
     }
 }
 
@@ -671,4 +679,52 @@ fun formatBytes(n: Long): String = when {
     n >= 1_048_576 -> "%.1f MB".format(n / 1_048_576.0)
     n >= 1024 -> "%.1f KB".format(n / 1024.0)
     else -> "$n B"
+}
+
+
+/** 一起听 Supabase Realtime 配置：项目地址 + publishable 公开密钥。 */
+@Composable
+private fun SupabaseTogetherDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val c = LocalFlyme.current
+    var url by remember {
+        mutableStateOf(com.xthlove.flymemusic.data.SupabaseTogetherConfig.url(vm.store))
+    }
+    var key by remember {
+        mutableStateOf(com.xthlove.flymemusic.data.SupabaseTogetherConfig.key(vm.store))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("一起听实时同步") },
+        text = {
+            Column {
+                Text(
+                    "一起听的实时同步走 Supabase Realtime。填你自己的项目地址和 " +
+                        "publishable 公开密钥即可；留空保存恢复默认项目。" +
+                        "secret 密钥不要填。",
+                    fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it },
+                    label = { Text("Supabase 项目地址") },
+                    placeholder = { Text("https://xxxx.supabase.co") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it },
+                    label = { Text("Publishable key") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                com.xthlove.flymemusic.data.SupabaseTogetherConfig.save(vm.store, url, key)
+                vm.toast("已保存，下次创建/加入一起听房间生效")
+                onDismiss()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

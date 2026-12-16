@@ -330,7 +330,6 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
     var showMore by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showPoster by remember { mutableStateOf(false) }
-    var lyricStage by remember { mutableStateOf(vm.store.lyricStageMode) }
     var actionTrack by remember { mutableStateOf<com.xthlove.flymemusic.data.Track?>(null) }
     val coverUrl = state.coverUrl.ifBlank { track?.coverUrl ?: "" }
     // 共享 AppRoot 的当前曲调色盘（单一来源）：进入瞬间即封面色，
@@ -775,10 +774,6 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                         landscape = landscape,
                         hapticOn = hapticOn,
                         onSelectPage = { goPage(it) },
-                        stageMode = lyricStage,
-                        onStageModeChange = {
-                            lyricStage = it; vm.store.lyricStageMode = it
-                        },
                         beat = if (beatEnabled) beat else null,
                         phase = if (motionEnabled) phase else null,
                     ) { goPage(0) }
@@ -795,14 +790,6 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
             Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 32.dp)) {
                 EntryRow(Icons.Outlined.MoreHoriz, "歌曲操作", "收藏 / 加入歌单 / 专辑 / 歌手") {
                     showMore = false; actionTrack = track
-                }
-                EntryRow(
-                    Icons.Outlined.Fullscreen, "歌词舞台",
-                    "提词器大字逐字 + 封面虚化背景",
-                ) {
-                    showMore = false
-                    lyricStage = true; vm.store.lyricStageMode = true
-                    goPage(1)
                 }
                 EntryRow(
                     Icons.Outlined.Image, "生成歌词海报",
@@ -1074,8 +1061,6 @@ fun LyricsView(
     landscape: Boolean = false,
     hapticOn: Boolean = true,
     onSelectPage: (Int) -> Unit = {},
-    stageMode: Boolean = false,
-    onStageModeChange: (Boolean) -> Unit = {},
     beat: State<BeatVisuals>? = null,
     phase: State<Float>? = null,
     onBackToDisc: () -> Unit,
@@ -1317,11 +1302,6 @@ fun LyricsView(
             // 歌词弹幕快速开关（第三批A，速度/透明度在设置页调）
             DanmakuToggleButton(vm, palette, hapticOn = hapticOn)
             Spacer(Modifier.width(10.dp))
-            PlayerIconAction(
-                Icons.Outlined.Fullscreen, "歌词舞台", palette,
-                hapticOn = hapticOn, label = "进入歌词舞台模式",
-            ) { onStageModeChange(true) }
-            Spacer(Modifier.width(10.dp))
             Box(
                 Modifier.size(64.dp)
                     .flymeClickable(
@@ -1364,33 +1344,6 @@ fun LyricsView(
                 }
             }
         }
-    }
-
-    if (stageMode && track != null) {
-        LyricStage(
-            trackName = track.name,
-            artistText = track.artistText,
-            coverUrl = state.coverUrl.ifBlank { track.coverUrl },
-            palette = palette,
-            lyrics = state.lyrics,
-            currentIndex = idx,
-            finePosMs = finePos,
-            offsetMs = offsetMs,
-            isPlaying = state.isPlaying,
-            loading = state.loading,
-            showTrans = showTrans,
-            hasTrans = hasTrans,
-            phase = phase,
-            beat = beat,
-            hapticOn = hapticOn,
-            onToggleTrans = {
-                showTrans = !showTrans; vm.store.lyricTrans = showTrans
-            },
-            onTogglePlay = { vm.player.togglePlay() },
-            onSeekToLine = { vm.player.seekTo(it) },
-            onExit = { onStageModeChange(false) },
-        )
-        return
     }
 
     Box(Modifier.fillMaxSize()) {
