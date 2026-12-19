@@ -28,7 +28,7 @@ var Store.vocalMode: String
 
 /** 人声处理强度 0..1。 */
 var Store.vocalStrength: Float
-    get() = getFloat("vocalStrength", 0.7f).coerceIn(0f, 1f)
+    get() = getFloat("vocalStrength", 0.4f).coerceIn(0f, 1f)
     set(v) = putFloat("vocalStrength", v.coerceIn(0f, 1f))
 
 /** 环境音效：off / rain（雨声）/ cafe（咖啡馆）/ ocean（海浪），本地合成。 */

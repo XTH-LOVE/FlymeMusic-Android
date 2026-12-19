@@ -169,6 +169,7 @@ object PhotoVideoMuxer {
                 setRequestProperty("Referer", "https://www.bilibili.com/")
             }
             if (conn.responseCode !in 200..299) return false
+            if (conn.contentLengthLong > 64L * 1024 * 1024) return false
             conn.inputStream.use { input ->
                 FileOutputStream(dest).use { out ->
                     val buf = ByteArray(64 * 1024)

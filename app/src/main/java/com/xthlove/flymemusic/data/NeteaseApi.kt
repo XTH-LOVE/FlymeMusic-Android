@@ -19,8 +19,8 @@ class NeteaseApi {
         "Cookie" to "os=pc; appver=2.9.7; mode=31",
     )
 
-    private suspend fun get(path: String): JSONObject {
-        val text = Http.get("https://music.163.com$path", headers())
+    private suspend fun get(path: String, timeoutMs: Int = 20_000): JSONObject {
+        val text = Http.get("https://music.163.com$path", headers(), timeoutMs)
         val obj = try {
             JSONObject(text)
         } catch (e: Exception) {
@@ -277,7 +277,8 @@ class NeteaseApi {
      */
     suspend fun lyricYrc(songId: String): List<LyricLine> {
         val r = get(
-            "/api/song/lyric/v1?id=$songId&cp=false&tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrtv=0"
+            "/api/song/lyric/v1?id=$songId&cp=false&tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrtv=0",
+            timeoutMs = 6_000,
         )
         fun field(name: String): String =
             r.optJSONObject(name)?.optString("lyric")?.trim().orEmpty()

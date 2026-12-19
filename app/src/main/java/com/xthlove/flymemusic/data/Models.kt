@@ -1,9 +1,71 @@
 package com.xthlove.flymemusic.data
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 一首歌的统一模型，字段口径与网页版 MusicTrack 对齐。 */
+/**
+ * 曲目身份判定（点歌错位防线）：[Track.key] = "source:id" 在 id 缺失/
+ * 为 "0" 时多首共用（QQ 接口偶发无 songid），只认 key 会把点中的歌
+ * 认成共用 key 的另一首（队列定位/同队列复用/本地文件命中全中招）。
+ * id 有效时 key 即身份；id 无效时必须歌名+歌手（+urlId 有值时）都对上
+ * 才算同一首。纯函数，可单测。
+ */
+object TrackIdentity {
+
+    /** id 是否能单独标识一首歌（非空且不是占位 "0"）。 */
+    fun hasValidId(track: Track): Boolean =
+        track.id.isNotBlank() && track.id != "0"
+
+    /** 两条记录是否为同一首歌（不要求同一实例/封面等展示字段一致）。 */
+    fun sameSong(a: Track, b: Track): Boolean {
+        if (a.key != b.key) return false
+        if (hasValidId(a)) return true
+        // 共用占位 key：歌名+歌手必须一致，urlId 两边都有值时也须一致
+        // （QQ 的 urlId 是 mid，能区分同名同歌手的不同版本）
+        if (a.name != b.name || a.artists != b.artists) return false
+        return a.urlId.isBlank() || b.urlId.isBlank() || a.urlId == b.urlId
+    }
+
+    /**
+     * 统一身份键（缓存/in-flight/下载/播放缓存/收藏状态集合共用，
+     * 全工程只此一份口径）：id 有效时就是 [Track.key]；id 缺失/
+     * 为 "0" 时拼 urlId+歌名+全部歌手，共用 qq:0 的不同歌键
+     * 不同、不会互相命中缓存/下载/状态。注意 sameSong 允许
+     * urlId 一边为空时判同一首，identityKey 则宁可分开（缓存
+     * 未命中走重解析）也不许错命中另一首。
+     */
+    fun identityKey(track: Track): String =
+        if (hasValidId(track)) track.key
+        else "${track.key}|${track.urlId}|${track.name}|" +
+            track.artists.joinToString("/")
+
+    /** 按 sameSong 去重保首个：distinctBy{key} 会把共用 qq:0 的多首塌成一首。 */
+    fun distinctSameSong(tracks: List<Track>): List<Track> {
+        val out = ArrayList<Track>(tracks.size)
+        for (t in tracks) {
+            if (out.none { sameSong(it, t) }) out.add(t)
+        }
+        return out
+    }
+
+    /**
+     * 身份指纹（拼进 mediaId 用）：共用 key 的不同歌指纹不同，
+     * 窗口 item 对回队列时能验明正身。只取身份字段，封面回填/
+     * 本地路径变化不改变指纹。
+     */
+    fun fingerprint(track: Track): String {
+        val raw = "${track.name}|${track.artists.joinToString("/")}|${track.urlId}"
+        var hash = 5381
+        for (ch in raw) hash = hash * 33 + ch.code
+        return (hash.toLong() and 0xFFFFFFFFL).toString(16)
+    }
+}
+
+/** 一首歌的统一模型，字段口径与网页版 MusicTrack 对齐。
+ * @Immutable：字段全 val、列表入队即快照拷贝（QueueMapping.snapshot），
+ * Compose 可跳过未变曲目的重组（列表行/迷你栏/播放页标题）。 */
+@Immutable
 data class Track(
     val id: String,
     val name: String,
@@ -25,7 +87,9 @@ data class Track(
 ) {
     val key: String get() = "$source:$id"
     val artistText: String get() = artists.joinToString(" / ").ifBlank { "未知歌手" }
-    val sourceLabel: String get() = SOURCE_LABELS[source] ?: source
+    val sourceLabel: String
+        get() = SOURCE_LABELS[source]
+            ?: if (source.startsWith("lx:")) "自定义音源" else source
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("name", name)
@@ -44,6 +108,7 @@ data class Track(
             "joox" to "Joox", "local" to "本地",
             "kugou" to "酷狗", "kuwo" to "酷我", "migu" to "咪咕",
             "soda" to "汽水", "bilibili" to "B站", "fivesing" to "5sing",
+            "podcast" to "播客", "audiobook" to "有声书",
         )
         fun fromJson(o: JSONObject): Track = Track(
             id = o.optString("id"), name = o.optString("name"),
@@ -70,6 +135,7 @@ fun JSONArray?.toStringList(): List<String> {
     return (0 until length()).map { optString(it) }
 }
 
+@Immutable
 data class PlaylistSummary(
     val id: String,
     val name: String,
@@ -136,8 +202,10 @@ data class PlayEvent(
 }
 
 /** 逐字歌词的一个字/词：绝对起始时间 + 时长（毫秒）。durMs=0 表示持续到行尾。 */
+@Immutable
 data class LyricWord(val startMs: Long, val durMs: Long, val text: String)
 
+@Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String,

@@ -2,6 +2,7 @@ package com.xthlove.flymemusic.player
 
 import android.content.Context
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -30,9 +31,11 @@ enum class AutoMixPhase { IDLE, PRELOADING, CROSSFADING, HANDOFF }
  * 限制（如实）：
  * - 副播放器不抢音频焦点（主播放器持有），不进 MediaSession，
  *   混音期间通知/锁屏仍显示上一首，交接后才切换。
- * - 均衡器按存档频段镜像一份到副播放器；响度均衡增益与
- *   人声处理（主链 PCM 处理器）不作用于副播放器，混音窗口内
- *   下一首是「原声」，交接后才吃到全部音效。
+ * - 均衡器按存档频段镜像一份到副播放器；响度均衡增益（衰减
+ *   因子 + LoudnessEnhancer 正增益）、duck/每曲音量/EQ preamp
+ *   包络因子与倍速都由 PlayerController 对齐传入，混音窗口内
+ *   下一首音量与交接后主播放器一致，不忽大忽小。人声处理
+ *   （主链 PCM 处理器）不作用于副播放器，交接后才生效。
  * - 不做变速对拍（tempo matching）：下一首 BPM 要播了才测
  *   得到，强行变速会变调；只做起点节拍对齐 + 等功率交叉淡化。
  * - 预载多占一路网络缓冲，弱网下预载失败自动退化为普通切歌。
@@ -40,6 +43,7 @@ enum class AutoMixPhase { IDLE, PRELOADING, CROSSFADING, HANDOFF }
 class AutoMixEngine(private val context: Context) {
     private var player: ExoPlayer? = null
     private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     @Volatile var preloadedKey: String? = null
         private set
@@ -92,6 +96,8 @@ class AutoMixEngine(private val context: Context) {
         url: String,
         eqEnabled: Boolean,
         eqBandsMb: List<Int>,
+        loudnessBoostMb: Int = 0,
+        speed: Float = 1f,
     ) {
         val p = ensurePlayer()
         failed = false
@@ -99,6 +105,7 @@ class AutoMixEngine(private val context: Context) {
         preloadedIndex = queueIndex
         try {
             p.volume = 0f
+            p.setPlaybackSpeed(speed.coerceIn(0.25f, 3f))
             p.setMediaItem(MediaItem.fromUri(url))
             p.prepare()
             p.pause()
@@ -117,7 +124,7 @@ class AutoMixEngine(private val context: Context) {
                     for (i in 0 until minOf(numberOfBands.toInt(), eqBandsMb.size)) {
                         setBandLevel(
                             i.toShort(),
-                            eqBandsMb[i].coerceIn(range[0].toInt(), range[1].toInt()).toShort(),
+                            eqBandsMb[i].coerceIn(maxOf(range[0].toInt(), -600), minOf(range[1].toInt(), 600)).toShort(),
                         )
                     }
                     enabled = true
@@ -125,6 +132,20 @@ class AutoMixEngine(private val context: Context) {
             }
         } catch (e: Exception) {
             equalizer = null
+        }
+        // 镜像响度正增益（负增益由 PlayerController 的音量因子承担）
+        try {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+            if (loudnessBoostMb > 0 && p.audioSessionId != 0) {
+                loudnessEnhancer = LoudnessEnhancer(p.audioSessionId).apply {
+                    // 增益预算与主链一致：正增益封顶 +1dB=100mB
+                    setTargetGain(loudnessBoostMb.coerceIn(0, 100))
+                    enabled = true
+                }
+            }
+        } catch (e: Exception) {
+            loudnessEnhancer = null
         }
     }
 
@@ -170,6 +191,10 @@ class AutoMixEngine(private val context: Context) {
             equalizer?.release()
         } catch (e: Exception) { /* 忽略 */ }
         equalizer = null
+        try {
+            loudnessEnhancer?.release()
+        } catch (e: Exception) { /* 忽略 */ }
+        loudnessEnhancer = null
     }
 
     companion object {

@@ -12,15 +12,53 @@ var Store.danmakuEnabled: Boolean
     get() = getBoolean("danmakuEnabled", false)
     set(v) = putBoolean("danmakuEnabled", v)
 
-/** 弹幕速度倍率 0.5..2.0，1.0 = 约 9 秒飘过全屏宽。 */
+/** 弹幕速度倍率 0.5..2.0；默认 0.8 慢飘，一句能从容读完。 */
 var Store.danmakuSpeed: Float
-    get() = getFloat("danmakuSpeed", 1f).coerceIn(0.5f, 2f)
+    get() = getFloat("danmakuSpeed", 0.8f).coerceIn(0.5f, 2f)
     set(v) = putFloat("danmakuSpeed", v.coerceIn(0.5f, 2f))
 
-/** 弹幕不透明度 0.25..1.0。 */
+/** 弹幕不透明度 0.25..1.0；默认 0.95，字够实、压在封面底上也看得清。 */
 var Store.danmakuAlpha: Float
-    get() = getFloat("danmakuAlpha", 0.85f).coerceIn(0.25f, 1f)
+    get() = getFloat("danmakuAlpha", 0.95f).coerceIn(0.25f, 1f)
     set(v) = putFloat("danmakuAlpha", v.coerceIn(0.25f, 1f))
+
+/**
+ * 弹幕密度 0..1：同屏上限 2..5 条、轨道 2..3 条；
+ * <0.35 只飘当前句（默认 0.25 清爽档），≥0.35 加下一句，
+ * ≥0.75 再加上一句。内容恒为真实歌词行，不造假弹幕。
+ */
+var Store.danmakuDensity: Float
+    get() = getFloat("danmakuDensity", 0.25f).coerceIn(0f, 1f)
+    set(v) = putFloat("danmakuDensity", v.coerceIn(0f, 1f))
+
+/** 弹幕字号倍率 0.85..1.3，默认 1.05 略放大；对下一条飘入的弹幕生效。 */
+var Store.danmakuTextScale: Float
+    get() = getFloat("danmakuTextScale", 1.05f).coerceIn(0.85f, 1.3f)
+    set(v) = putFloat("danmakuTextScale", v.coerceIn(0.85f, 1.3f))
+
+/**
+ * 一次性把旧默认（密度 50% / 速度 1.0 / 不透明度 85%）换成清爽
+ * 可读默认：旧版同屏最多 8 条、4 轨挤在一条带里，用户反馈太密
+ * 看不清。只迁一次（标记键不进同步白名单、每台设备各迁一次），
+ * 之后用户在设置里怎么调都尊重，不再覆盖。
+ */
+fun Store.migrateDanmakuReadableDefaults() {
+    if (getBoolean("danmakuReadableV2", false)) return
+    danmakuDensity = 0.25f
+    danmakuSpeed = 0.8f
+    danmakuAlpha = 0.95f
+    danmakuTextScale = 1.05f
+    putBoolean("danmakuReadableV2", true)
+}
+
+/** 设置页「恢复清爽默认」：与一次性迁移同一组数值。 */
+fun Store.resetDanmakuReadableDefaults() {
+    danmakuDensity = 0.25f
+    danmakuSpeed = 0.8f
+    danmakuAlpha = 0.95f
+    danmakuTextScale = 1.05f
+    putBoolean("danmakuReadableV2", true)
+}
 
 // ---------- 28 节拍闪光灯派对 ----------
 /** 节拍闪光灯派对模式，默认关；开启前须先确认光敏提示（见 partyFlashAck）。 */

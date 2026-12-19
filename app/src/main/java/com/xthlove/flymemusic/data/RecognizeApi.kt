@@ -59,7 +59,7 @@ object RecognizeApi {
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+                val text = stream?.use { BoundedIo.readTextCapped(it, 1024 * 1024) } ?: ""
                 val obj = try {
                     JSONObject(text)
                 } catch (e: Exception) {

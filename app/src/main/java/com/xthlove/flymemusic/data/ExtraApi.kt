@@ -21,6 +21,8 @@ object ExtraApi {
                         "&p=$page&n=$count&format=json",
                     qqHeaders,
                 ).trimStart('\uFEFF')
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (attempt == 1) throw IllegalStateException("QQ 搜索请求失败：${e.message}")
                 ""
@@ -37,7 +39,7 @@ object ExtraApi {
             if (mid.isBlank()) return@mapNotNull null
             val albummid = d.optString("albummid")
             Track(
-                id = d.optLong("songid").toString().ifBlank { mid },
+                id = d.optLong("songid").takeIf { it > 0 }?.toString() ?: mid,
                 name = d.optString("songname"),
                 artists = d.optJSONArray("singer")?.let { arr ->
                     (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }
@@ -88,7 +90,7 @@ object ExtraApi {
             if (mid.isBlank()) return@mapNotNull null
             val albummid = d.optString("albummid")
             Track(
-                id = d.optLong("songid").toString(),
+                id = d.optLong("songid").takeIf { it > 0 }?.toString() ?: mid,
                 name = d.optString("songname"),
                 artists = d.optJSONArray("singer")?.let { arr ->
                     (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }
@@ -129,7 +131,7 @@ object ExtraApi {
             if (mid.isBlank()) return@mapNotNull null
             val albummid = d.optString("albummid")
             Track(
-                id = d.optLong("songid").toString(), name = d.optString("songname"),
+                id = d.optLong("songid").takeIf { it > 0 }?.toString() ?: mid, name = d.optString("songname"),
                 artists = d.optJSONArray("singer")?.let { arr ->
                     (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }
                 } ?: emptyList(),

@@ -72,6 +72,7 @@ class PartyFlashController(context: Context) {
     val screenFlash: StateFlow<Float> = _screenFlash
 
     private var job: Job? = null
+    private var spectrumAcquired = false
     private var torchOffJob: Job? = null
     @Volatile private var torchOn = false
     private var lastFlashAtMs = 0L
@@ -106,6 +107,9 @@ class PartyFlashController(context: Context) {
         onAutoStop: () -> Unit,
     ) {
         stop()
+        // 派对闪光灯是频谱消费者（后台也要鼓点，登记后 FFT 才跑）
+        SpectrumBus.acquire(background = true)
+        spectrumAcquired = true
         val startedAt = SystemClock.elapsedRealtime()
         try { cameraManager?.registerTorchCallback(torchCallback, null) }
         catch (_: Exception) { /* 注册失败不影响闪烁本身 */ }
@@ -169,6 +173,10 @@ class PartyFlashController(context: Context) {
 
     /** 停止并确保闪光灯熄灭、屏幕闪层归零（幂等）。 */
     fun stop() {
+        if (spectrumAcquired) {
+            spectrumAcquired = false
+            SpectrumBus.release(background = true)
+        }
         job?.cancel(); job = null
         torchOffJob?.cancel(); torchOffJob = null
         if (torchOn) setTorchOff()
@@ -314,8 +322,10 @@ class ShakeDetector(
  * 接入点：前台 MainActivity.dispatchKeyEvent 与后台
  * PlaybackService 的 MediaSession.Callback.onMediaButtonEvent
  * 都先问 [onMediaKey]，返回 true 表示已消费。
- * 动作处理器由 ui/PartyHost 注册（vm.player），宿主销毁时注销；
- * 处理器缺席（进程刚被拉起、UI 未建）时放行走系统默认。
+ * 动作处理器两层：ui/PartyHost 注册 UI 层（带 toast），
+ * PlayerController/PlaybackService 注册常驻兜底层——后台、
+ * Activity 销毁、进程被媒体键冷拉起时多击都有效；两层都缺席
+ * 时放行走系统默认。长按不误判（见 onMediaKey）。
  */
 object HeadsetTapBus {
     @Volatile var enabled: Boolean = false
@@ -324,15 +334,30 @@ object HeadsetTapBus {
     @Volatile var doubleAction: String = "next"
     @Volatile var tripleAction: String = "previous"
 
-    @Volatile private var onToggle: (() -> Unit)? = null
-    @Volatile private var onNext: (() -> Unit)? = null
-    @Volatile private var onPrevious: (() -> Unit)? = null
-    @Volatile private var onFavorite: (() -> Unit)? = null
-    @Volatile private var onVoice: (() -> Unit)? = null
+    /** 一组动作处理器（UI 宿主版带 toast，兜底版走控制器/服务）。 */
+    private class Handlers(
+        val toggle: () -> Unit,
+        val next: () -> Unit,
+        val previous: () -> Unit,
+        val favorite: () -> Unit,
+        val voice: () -> Unit,
+    )
+
+    // 两层处理器：UI 宿主（PartyHost，前台带 toast）优先；
+    // 兜底层（PlayerController/PlaybackService 注册）常驻——
+    // Activity 销毁、切后台、进程被媒体键冷拉起时多击仍有效。
+    // 旧版只有一层且 PartyHost onDispose 就注销，后台多击失效。
+    @Volatile private var uiHandlers: Handlers? = null
+    @Volatile private var fallbackHandlers: Handlers? = null
+    private val handlers: Handlers? get() = uiHandlers ?: fallbackHandlers
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var settleJob: Job? = null
+    private var downFallbackJob: Job? = null
     private var tapCount = 0
+    private var downAtMs = 0L
+    private var longPress = false
+    private var downCounted = false
 
     fun registerHandlers(
         toggle: () -> Unit,
@@ -341,38 +366,37 @@ object HeadsetTapBus {
         favorite: () -> Unit = {},
         voice: () -> Unit = {},
     ) {
-        onToggle = toggle; onNext = next; onPrevious = previous
-        onFavorite = favorite; onVoice = voice
+        uiHandlers = Handlers(toggle, next, previous, favorite, voice)
+    }
+
+    /** 兜底注册（PlayerController/PlaybackService）：不被 UI 注销影响。 */
+    fun registerFallbackHandlers(
+        toggle: () -> Unit,
+        next: () -> Unit,
+        previous: () -> Unit,
+        favorite: () -> Unit = {},
+        voice: () -> Unit = {},
+    ) {
+        fallbackHandlers = Handlers(toggle, next, previous, favorite, voice)
     }
 
     private fun runAction(action: String) {
+        val h = handlers ?: return
         when (action) {
-            "next" -> onNext?.invoke()
-            "previous" -> onPrevious?.invoke()
-            "favorite" -> onFavorite?.invoke()
-            "voice" -> onVoice?.invoke()
+            "next" -> h.next()
+            "previous" -> h.previous()
+            "favorite" -> h.favorite()
+            "voice" -> h.voice()
             else -> { /* none：不动作 */ }
         }
     }
 
+    /** 只注销 UI 层，兜底层保留（后台多击不失效）。 */
     fun unregisterHandlers() {
-        onToggle = null; onNext = null; onPrevious = null
-        settleJob?.cancel(); settleJob = null
-        tapCount = 0
+        uiHandlers = null
     }
 
-    /**
-     * 处理一个媒体键事件。只在 ACTION_DOWN 时计数（UP 吞掉防
-     * 系统再触发一次默认行为）。返回 true = 已消费，调用方
-     * 不要再走默认处理。
-     */
-    fun onMediaKey(keyCode: Int, action: Int): Boolean {
-        if (!enabled) return false
-        if (keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
-            keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-        ) return false
-        if (onToggle == null) return false
-        if (action != KeyEvent.ACTION_DOWN) return true // UP 吞掉
+    private fun countTap() {
         tapCount++
         settleJob?.cancel()
         settleJob = scope.launch {
@@ -382,9 +406,67 @@ object HeadsetTapBus {
             when {
                 count >= 3 -> runAction(tripleAction)
                 count == 2 -> runAction(doubleAction)
-                count == 1 -> onToggle?.invoke()
+                count == 1 -> handlers?.toggle?.invoke()
             }
         }
-        return true
+    }
+
+    /**
+     * 处理一个媒体键事件。返回 true = 已消费，调用方不要再走
+     * 默认处理。
+     *
+     * 长按误判修复（旧版每 ACTION_DOWN 计数）：长按耳机键会
+     * 连发 repeat DOWN，旧版把一次长按数成双击/三击误切歌，
+     * 且单击在判定窗到时就已触发、长按也先暂停一次。现在：
+     * - 短按在 UP 时计数结算（按下时长 >650ms 或出现 repeat
+     *   判定为长按：吞掉、不计数、不触发任何动作）；
+     * - 个别设备只发 DOWN 不发 UP：900ms 无 UP 按一次短按兜底。
+     */
+    fun onMediaKey(keyCode: Int, action: Int, repeatCount: Int = 0): Boolean {
+        if (!enabled) return false
+        if (keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
+            keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        ) return false
+        if (handlers == null) return false
+        when (action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (repeatCount > 0) {
+                    // 长按连发：标记长按，取消未结算的计数
+                    longPress = true
+                    downFallbackJob?.cancel()
+                    return true
+                }
+                downAtMs = SystemClock.elapsedRealtime()
+                longPress = false
+                downCounted = false
+                downFallbackJob?.cancel()
+                downFallbackJob = scope.launch {
+                    delay(900)
+                    // 只发 DOWN 的设备兜底：按一次短按计数
+                    if (!longPress && !downCounted) {
+                        downCounted = true
+                        countTap()
+                    }
+                }
+                return true
+            }
+            KeyEvent.ACTION_UP -> {
+                downFallbackJob?.cancel()
+                val heldMs = SystemClock.elapsedRealtime() - downAtMs
+                if (longPress || heldMs > 650) {
+                    // 长按：不误判为单击/多击
+                    longPress = false
+                    tapCount = 0
+                    settleJob?.cancel()
+                    return true
+                }
+                if (!downCounted) {
+                    downCounted = true
+                    countTap()
+                }
+                return true
+            }
+            else -> return true // 其他 action 吞掉防系统默认再触发
+        }
     }
 }

@@ -23,7 +23,7 @@ import kotlinx.coroutines.delay
  *
  * 检查时机（如实）：工程没有 WorkManager 依赖，App 完全关闭时
  * 不会在后台自动检查；检查发生在 ①打开本页且已到期 ②手动点检查
- * ③协调者若在 AppRoot 启动时调用 [checkIfDue]，则每次打开 App 检查。
+ * ③AppRoot 启动进主页时调用 [checkIfDue]，每次打开 App 到期检查。
  * 频率设置只是「多久到期一次」，不是后台闹钟。
  */
 object SceneArtistAlerts {
@@ -115,7 +115,7 @@ object SceneArtistAlerts {
         return CheckResult(artists.size, failures, newly)
     }
 
-    /** 到期才检查；供页面进入与（协调者接入后）App 启动时调用。 */
+    /** 到期才检查；供页面进入与 App 启动（AppRoot）时调用。 */
     suspend fun checkIfDue(
         context: Context, store: Store, content: ContentStore,
     ): CheckResult? {

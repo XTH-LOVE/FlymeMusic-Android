@@ -25,26 +25,53 @@ object MetingApi {
     private fun metingBr(br: Int): Int = if (br >= 999) 2000 else br
 
     /**
-     * 取直链：type=url 是 302 跳转，先探 Location 验证可用并拿到最终 CDN
-     * 地址（ExoPlayer 本可跟随，但提前验证才能在回落链里判断成败）。
-     * QQ 的 id 用 songmid（Track.urlId），网易用歌曲 id。
+     * 直链候选（码率阶梯）：type=url 网易是 302 跳 CDN，QQ
+     * 实测（2026-12-18）返回 HTTP 200 空 body（text/html）——
+     * 旧代码把「200 直出」当成功、把接口 URL 本身当直链返回
+     * 并记通道成功，播放器必然失败且跨源 Joox 完整版永远
+     * 轮不到。这里用 Range 探测跟随重定向拿到最终地址+
+     * 总字节数一并交给 StreamGuard 判定：空 body/HTML 判
+     * 无效继续降档/换源，真音频流（200 chunked）带探测
+     * 结果暂存比对。QQ 的 id 用 songmid，网易用歌曲 id。
      */
-    suspend fun streamUrl(track: Track, br: Int): String {
-        val server = serverOf(track.source)
-            ?: throw IllegalStateException("Meting 不支持音源 ${track.source}")
-        val id = if (track.source == "qq") track.urlId.ifBlank { track.id } else track.urlId
+    fun streamCandidates(
+        track: Track,
+        br: Int,
+    ): List<suspend () -> StreamCandidate?> {
+        val server = serverOf(track.source) ?: return emptyList()
+        val id = if (track.source == "qq") track.urlId.ifBlank { track.id }
+            else track.urlId
         val ladder = listOf(metingBr(br), 320, 128).distinct()
             .filter { it <= metingBr(br) }
-        var lastError: Exception? = null
-        for (candidate in ladder) {
-            val url = "$BASE?server=$server&type=url&id=${Http.enc(id)}&br=$candidate"
-            try {
-                val (code, location) = Http.headLocation(url)
-                when {
-                    code in 300..399 && location.startsWith("http") -> return location
-                    code in 200..299 -> return url // QQ 实测 200 直出，交给播放器
-                    else -> lastError = IllegalStateException("Meting HTTP $code")
+        return ladder.map { candidateBr ->
+            suspend {
+                val apiUrl = "$BASE?server=$server&type=url" +
+                    "&id=${Http.enc(id)}&br=$candidateBr"
+                val probe = Http.probeStream(apiUrl)
+                    ?: throw IllegalStateException("Meting 探测失败")
+                if (probe.status !in 200..299) {
+                    throw IllegalStateException("Meting HTTP ${probe.status}")
                 }
+                StreamCandidate(
+                    // 302 已跟随到 CDN 最终地址；200 流式则用接口地址
+                    url = probe.finalUrl,
+                    label = "Meting·${candidateBr}k",
+                    declaredKbps = if (candidateBr >= 2000) 900 else candidateBr,
+                    preProbe = probe,
+                )
+            }
+        }
+    }
+
+    /** 取直链（无校验版，保留给非播放链路的简单调用方）。 */
+    suspend fun streamUrl(track: Track, br: Int): String {
+        var lastError: Exception? = null
+        for (attempt in streamCandidates(track, br)) {
+            try {
+                return attempt()?.url
+                    ?: throw IllegalStateException("Meting 未返回直链")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // 切歌取消不降档重试占配额
             } catch (e: Exception) {
                 lastError = e
             }
@@ -58,7 +85,7 @@ object MetingApi {
         val id = if (track.source == "qq") track.lyricId.ifBlank { track.urlId } else track.lyricId
         val text = Http.getChecked(
             "$BASE?server=$server&type=lrc&id=${Http.enc(id)}",
-            timeoutMs = 12_000,
+            timeoutMs = 6_000,
         )
         return parseLrc(text)
     }

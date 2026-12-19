@@ -11,6 +11,9 @@ import kotlin.random.Random
 /** 环境音效种类（本地合成，不用任何外部音频素材）。 */
 enum class AmbientMode(val id: String, val label: String) {
     OFF("off", "关闭"),
+    WHITE("white", "白噪音"),
+    PINK("pink", "粉红噪音"),
+    BROWN("brown", "棕噪音"),
     RAIN("rain", "雨声"),
     CAFE("cafe", "咖啡馆"),
     OCEAN("ocean", "海浪"),
@@ -199,6 +202,29 @@ object AmbientMixer {
                 val timeSec = sampleIndex.toDouble() / SAMPLE_RATE
 
                 when (currentMode) {
+                    AmbientMode.WHITE -> {
+                        // 白噪音：全频段等功率，轻低通去毛刺防刺耳
+                        outL = rainHissL.process(whiteL) * 0.55
+                        outR = rainHissR.process(whiteR) * 0.55
+                    }
+                    AmbientMode.PINK -> {
+                        // 粉红噪音：每倍频程等功率（Paul Kellet 近似），
+                        // 比白噪音柔和，专注/助眠常用
+                        pinkB0 = 0.99765 * pinkB0 + whiteL * 0.0990460
+                        pinkB1 = 0.96300 * pinkB1 + whiteL * 0.2965164
+                        pinkB2 = 0.57000 * pinkB2 + whiteL * 1.0526913
+                        val pinkL = (pinkB0 + pinkB1 + pinkB2 + whiteL * 0.1848) * 0.22
+                        brownL = (brownL + 0.02 * whiteR) / 1.02
+                        outL = pinkL
+                        outR = pinkL * 0.85 + brownL * 0.35
+                    }
+                    AmbientMode.BROWN -> {
+                        // 棕噪音：低频占主导的深沉轰鸣（瀑布/机舱感）
+                        brownL = (brownL + 0.02 * whiteL) / 1.02
+                        brownR = (brownR + 0.02 * whiteR) / 1.02
+                        outL = brownL * 2.6
+                        outR = brownR * 2.6
+                    }
                     AmbientMode.RAIN -> {
                         // 雨势慢起伏（约 23 秒周期）
                         val intensity = 0.75 + 0.25 * sin(2 * PI * timeSec / 23.0)

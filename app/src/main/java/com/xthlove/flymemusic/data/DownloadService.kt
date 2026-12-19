@@ -34,6 +34,19 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         DownloadManager.ensureInit(this)
+        // 通知栏暂停/取消按钮
+        when (intent?.action) {
+            ACTION_PAUSE -> {
+                DownloadManager.pauseAllActive()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CANCEL -> {
+                DownloadManager.cancelAllActive()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
         createChannel()
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -135,8 +148,29 @@ class DownloadService : Service() {
         } else if (active.isNotEmpty()) {
             builder.setProgress(0, 0, true)
         }
+        // 暂停/取消按钮（旧版通知只能点开 App 才能停下载）
+        if (active.isNotEmpty()) {
+            val multi = active.size > 1
+            builder.addAction(
+                android.R.drawable.ic_media_pause,
+                if (multi) "暂停全部" else "暂停",
+                actionIntent(ACTION_PAUSE, 1),
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                if (multi) "取消全部" else "取消",
+                actionIntent(ACTION_CANCEL, 2),
+            )
+        }
         return builder.build()
     }
+
+    private fun actionIntent(action: String, requestCode: Int): PendingIntent =
+        PendingIntent.getService(
+            this, requestCode,
+            Intent(this, DownloadService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
@@ -152,6 +186,8 @@ class DownloadService : Service() {
     companion object {
         private const val CHANNEL_ID = "flyme_downloads"
         private const val NOTIFICATION_ID = 2001
+        const val ACTION_PAUSE = "com.xthlove.flymemusic.download.PAUSE"
+        const val ACTION_CANCEL = "com.xthlove.flymemusic.download.CANCEL"
 
         fun start(context: Context) {
             try {

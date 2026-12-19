@@ -2,7 +2,6 @@ package com.xthlove.flymemusic.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -103,32 +102,19 @@ object PhotoMusic {
 
     /**
      * 从 Uri 解码照片（长边压到 [maxSide]，防大图 OOM）并分析色调。
-     * 返回 (bitmap, tone)；读不出返回 null。bitmap 归调用方持有，
+     * 解码走 [PhotoImport]：选完立即单次复制到私有目录再处理
+     * （临时 Uri 反复打开在部分机型会失效），HEIC/HEIF 走
+     * ImageDecoder 兜底，EXIF 转正。失败抛 [PhotoImportException]
+     * 带人话原因，页面直接 toast。bitmap 归调用方持有，
      * 分享图/视频都复用它（1080 长边足够出图）。
      */
     suspend fun loadAndAnalyze(
         context: Context,
         uri: Uri,
         maxSide: Int = 1440,
-    ): Pair<Bitmap, PhotoTone>? = withContext(Dispatchers.IO) {
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            } ?: return@withContext null
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            } ?: return@withContext null
-            bmp to analyze(bmp)
-        } catch (_: Exception) {
-            null
-        }
+    ): Pair<Bitmap, PhotoTone> = withContext(Dispatchers.IO) {
+        val bmp = PhotoImport.decodeFromUri(context, uri, maxSide)
+        bmp to analyze(bmp)
     }
 
     /** 像素统计：64x64 网格采样，HSV 口径。 */

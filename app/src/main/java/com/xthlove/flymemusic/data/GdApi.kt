@@ -1,9 +1,11 @@
 package com.xthlove.flymemusic.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
@@ -37,8 +39,13 @@ class GdApi(
     private val goMusic: GoMusicApi? = null,
     /** 音源/通道开关来源；为空时全部视为开启（测试/独立构造）。 */
     private val store: Store? = null,
+    /** 用户导入的 LX 自定义音源脚本；为空时不参与（测试/独立构造）。 */
+    private val lx: com.xthlove.flymemusic.plugin.LxSourceManager? = null,
 ) {
-    constructor(store: Store) : this({ store.gdApiBase }, store.gdCacheDir, GoMusicApi(store), store)
+    constructor(store: Store) : this(
+        { store.gdApiBase }, store.gdCacheDir, GoMusicApi(store), store,
+        com.xthlove.flymemusic.plugin.LxSourceManager.get(store.appContext),
+    )
 
     private val goEnabled: Boolean get() = goMusic?.enabled == true
 
@@ -98,6 +105,22 @@ class GdApi(
         // Referer 主机与站点一致；目标白名单含 music-api.gdstudio.xyz。
         // 实测（2026-12-16）：校验可过，但 GD 对 CF 出口回 429，成功率
         // 不保证，只作兜底尝试一次。
+        /** 单曲直链整体解析截止（所有通道+跨源合计）。 */
+        const val RESOLVE_DEADLINE_MS = 30_000L
+
+        /** 软截止：已有暂存候选时超过此时长不再试新通道。 */
+        private const val SOFT_DEADLINE_MS = 20_000L
+
+        /** 新尝试启动截止：避免单次尝试跨过硬截止丢掉暂存。 */
+        private const val HARD_ATTEMPT_DEADLINE_MS = 24_000L
+
+        // 歌词统一缓存（所有通道结果，含官方 YRC/LX/Meting/Go）：
+        // 旧版只有 GD call() 有缓存，官方/Meting/Go 每次切回都重请求，
+        // GD 一超时整首歌词长时间空白。内存+磁盘 24h，空结果只记
+        // 60s 负缓存防连环 hammering、到时自动重试。
+        private val lyricMemCache = HashMap<String, Pair<Long, List<LyricLine>>>()
+        private val lyricNegativeCache = HashMap<String, Long>()
+
         private val PROXY_HOSTS = listOf(
             "flyme-music.pages.dev",
             "flyme-music-preview.pages.dev",
@@ -120,11 +143,40 @@ class GdApi(
         return File(dir, hash)
     }
 
+    /**
+     * 空结果判定：空数组 / 空直链 / 空封面 / 空歌词多为限流抽风或
+     * 临时无数据，绝不能缓存——旧版把 {"url":""} 缓存 3 分钟，
+     * 同码率重试直接命中缓存的空直链、切回来也一直空。
+     */
+    private fun isEmptyResult(params: Map<String, String>, text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isBlank() || trimmed == "[]" || trimmed == "{}") return true
+        return try {
+            when {
+                trimmed.startsWith("[") -> JSONArray(trimmed).length() == 0
+                trimmed.startsWith("{") -> {
+                    val o = JSONObject(trimmed)
+                    when (params["types"]) {
+                        "url", "pic" -> o.optString("url").isBlank()
+                        "lyric" -> o.optString("lyric").isBlank() &&
+                            o.optString("tlyric").isBlank()
+                        "search" -> o.length() == 0
+                        else -> false
+                    }
+                }
+                else -> true
+            }
+        } catch (_: Exception) { true }
+    }
+
     private fun readCache(params: Map<String, String>): String? {
         val key = cacheKey(params)
         val now = System.currentTimeMillis()
         synchronized(memCache) {
-            memCache[key]?.let { (exp, text) -> if (exp > now) return text }
+            memCache[key]?.let { (exp, text) ->
+                if (exp > now && !isEmptyResult(params, text)) return text
+                memCache.remove(key) // 过期/历史空结果一律淘汰，不再命中
+            }
         }
         // 直链不落盘（签名过期快）；搜索/歌词/封面读磁盘
         if (params["types"] == "url") return null
@@ -132,17 +184,24 @@ class GdApi(
         return try {
             if (!f.exists()) null
             else {
-                val raw = f.readText()
+                val raw = BoundedIo.readFileTextCapped(f, BoundedIo.MAX_TEXT_BYTES)
+                    ?: return null
                 val nl = raw.indexOf('\n')
                 val exp = raw.substring(0, nl).toLong()
-                if (exp > now) raw.substring(nl + 1).also {
+                val body = raw.substring(nl + 1)
+                if (exp > now && !isEmptyResult(params, body)) body.also {
                     synchronized(memCache) { memCache[key] = exp to it }
-                } else null
+                } else {
+                    // 历史版本落盘的空结果删掉，下次真请求
+                    try { f.delete() } catch (_: Exception) { }
+                    null
+                }
             }
         } catch (_: Exception) { null }
     }
 
     private fun writeCache(params: Map<String, String>, text: String) {
+        if (isEmptyResult(params, text)) return // 空结果不缓存（见 isEmptyResult）
         val key = cacheKey(params)
         val exp = System.currentTimeMillis() + ttlMs(params)
         synchronized(memCache) {
@@ -151,6 +210,13 @@ class GdApi(
         }
         if (params["types"] == "url") return
         try { diskFile(key)?.writeText("$exp\n$text") } catch (_: Exception) { }
+    }
+
+    /** 失效一条缓存（试听/无效直链被拒后调用，不许重试再命中）。 */
+    private fun evictCache(params: Map<String, String>) {
+        val key = cacheKey(params)
+        synchronized(memCache) { memCache.remove(key) }
+        try { diskFile(key)?.delete() } catch (_: Exception) { }
     }
 
     private fun isCloudflareBlock(code: Int, text: String): Boolean =
@@ -171,12 +237,12 @@ class GdApi(
     }
 
     /** 经自有 Pages 代理转发一次 GD 请求；成功返回 JSON 文本，失败 null。 */
-    private suspend fun callViaProxy(url: String): String? {
+    private suspend fun callViaProxy(url: String, timeoutMs: Int = 15_000): String? {
         for (host in PROXY_HOSTS) {
             val proxyUrl = "https://$host/api/proxy?url=${Http.enc(url)}" +
                 "&referer=${Http.enc("https://music.gdstudio.xyz/")}"
             val (code, text) = gate.withPermit {
-                Http.getDiag(proxyUrl, headers = Http.GD_HEADERS + ("Referer" to "https://$host/"))
+                Http.getDiag(proxyUrl, timeoutMs = timeoutMs, headers = Http.GD_HEADERS + ("Referer" to "https://$host/"))
             }
             lastDiagnostic = "GET $url\n(via proxy $host) HTTP $code\n" + text.take(200)
             if (code in 200..299) {
@@ -192,7 +258,12 @@ class GdApi(
      * GD 调用：缓存 → 直连（浏览器头）→ 被 Cloudflare 拦/限流进冷却并
      * 试代理兜底 → 人话报错。普通网络错误重试一次。
      */
-    private suspend fun call(params: Map<String, String>): String {
+    private suspend fun call(
+        params: Map<String, String>,
+        timeoutMs: Int = 15_000,
+        attempts: Int = 2,
+        allowProxy: Boolean = true,
+    ): String {
         readCache(params)?.let { return it }
         val qs = params.entries.joinToString("&") { "${it.key}=${Http.enc(it.value)}" }
         val sep = if (base().contains("?")) "&" else "?"
@@ -205,20 +276,26 @@ class GdApi(
                 lastDiagnostic = "GET $url\nCloudflare 拦截冷却中，未发请求"
                 throw GdBlockedException()
             }
-            callViaProxy(url)?.let { writeCache(params, it); return it }
-            proxyFailedUntil = System.currentTimeMillis() + 60_000
+            if (allowProxy) {
+                callViaProxy(url, timeoutMs)?.let { writeCache(params, it); return it }
+                proxyFailedUntil = System.currentTimeMillis() + 60_000
+            }
             throw GdBlockedException()
         }
 
         var lastError: Exception? = null
-        repeat(2) { attempt ->
+        repeat(attempts.coerceAtLeast(1)) { attempt ->
             val sem = if (params["types"] == "pic") picGate else gate
-            val (code, text) = sem.withPermit { Http.getDiag(url, headers = Http.GD_HEADERS) }
+            val (code, text) = sem.withPermit {
+                Http.getDiag(url, timeoutMs = timeoutMs, headers = Http.GD_HEADERS)
+            }
             lastDiagnostic = "GET $url\nHTTP $code\n" + text.take(200)
             if (isCloudflareBlock(code, text) || code == 429) {
                 lastDiagnostic = "GET $url\nHTTP $code（Cloudflare 拦截）\n" + text.take(200)
                 directBlockedUntil = System.currentTimeMillis() + 60_000
-                callViaProxy(url)?.let { writeCache(params, it); return it }
+                if (allowProxy) {
+                    callViaProxy(url, timeoutMs)?.let { writeCache(params, it); return it }
+                }
                 proxyFailedUntil = System.currentTimeMillis() + 60_000
                 throw GdBlockedException()
             }
@@ -228,14 +305,35 @@ class GdApi(
             } else {
                 lastError = Http.HttpException(code, "HTTP $code")
             }
-            if (attempt == 0) delay(700)
+            if (attempt < attempts - 1) delay(700)
         }
         throw IllegalStateException("GD 接口请求失败：${lastError?.message ?: "网络异常"}")
     }
 
     suspend fun search(source: String, query: String, page: Int = 1, count: Int = 30): List<Track> {
+        // LX 子源搜索（source=lx:<脚本id>:<键>）：标准 LX 脚本无
+        // search 动作，宿主按子源平台搜曲库、脚本负责取链（见
+        // LxSourceManager.searchBySourceId）。用户已在音源管理里
+        // 逐平台开关子源，故宿主搜索绕过平台/通道开关——酷狗/酷我/
+        // 咪咕平台默认关闭时，LX 子源仍应能搜。
+        if (source.startsWith("lx:")) {
+            val manager = lx ?: throw IllegalStateException("自定义音源不可用")
+            return manager.searchBySourceId(source, query, page, count) { platform ->
+                searchPlatform(platform, query, page, count, bypassToggles = true)
+            }
+        }
+        return searchPlatform(source, query, page, count, bypassToggles = false)
+    }
+
+    private suspend fun searchPlatform(
+        source: String,
+        query: String,
+        page: Int,
+        count: Int,
+        bypassToggles: Boolean,
+    ): List<Track> {
         // 音源开关：关掉的音源不参与搜索（设置→音源可重新开启）
-        if (!sourceEnabled(source)) {
+        if (!bypassToggles && !sourceEnabled(source)) {
             throw IllegalStateException(
                 "「${Track.SOURCE_LABELS[source] ?: source}」音源已在设置中关闭"
             )
@@ -256,9 +354,11 @@ class GdApi(
             throw IllegalStateException("该音源已下线，请用网易云/QQ/Joox")
         }
         var lastError: Exception? = null
-        for (channel in ChannelHealth.ordered(
-            candidates.enabledOnly(), mapOf(Channel.OFFICIAL to -2),
-        )) {
+        val orderedCandidates = ChannelHealth.ordered(
+            if (bypassToggles) candidates else candidates.enabledOnly(),
+            mapOf(Channel.OFFICIAL to -2),
+        )
+        for (channel in orderedCandidates) {
             val started = System.currentTimeMillis()
             try {
                 val result = when (channel) {
@@ -279,6 +379,8 @@ class GdApi(
                     channel, result.isNotEmpty(), System.currentTimeMillis() - started,
                 )
                 if (result.isNotEmpty()) return result
+            } catch (e: CancellationException) {
+                throw e // 切歌取消：不记失败、不再试下一通道占配额
             } catch (e: Exception) {
                 lastError = e
                 ChannelHealth.record(
@@ -329,10 +431,33 @@ class GdApi(
      * 取播放直链。失败抛 IllegalStateException 并写明原因，
      * 调用方直接把 message 给用户看。
      */
-    suspend fun streamUrl(track: Track, br: Int): String {
-        if (track.localUri.isNotBlank()) return track.localUri
+    suspend fun streamUrl(
+        track: Track,
+        br: Int,
+        onProgress: ((String) -> Unit)? = null,
+        excludeUrls: Set<String> = emptySet(),
+    ): String {
+        if (track.localUri.isNotBlank()) {
+            // 本地文件已删/为空（file:// 可直接验）：不把坏路径交给播放器
+            // 干等报错，有在线身份就回落在线源；纯本地歌明确报错。
+            val localFile = if (track.localUri.startsWith("file://")) {
+                try { File(java.net.URI(track.localUri)) } catch (_: Exception) { null }
+            } else null
+            if (localFile == null || (localFile.exists() && localFile.length() > 0)) {
+                return track.localUri
+            }
+            if (track.source == "local") {
+                throw IllegalStateException("本地文件已损坏或被删除，无法播放")
+            }
+            // 落到下面在线解析（streamUrlInner 不看 localUri）
+        }
         resolvingStream = true
-        try { return streamUrlInner(track, br) } finally { resolvingStream = false }
+        try {
+            onProgress?.invoke("正在解析播放链接…")
+            // 整体解析截止在 streamUrlInner 内执行：超时也要先
+            // 捞暂存候选兜底，不能把已拿到的可播链一起丢掉报错。
+            return streamUrlInner(track, br, onProgress, excludeUrls)
+        } finally { resolvingStream = false }
     }
 
     private val goChannel: Channel
@@ -344,100 +469,483 @@ class GdApi(
             (e.message?.contains("429") == true)
 
     /**
-     * 直链统一回落链（健康度自适应排序，见 SourceRouter）：
-     * 本地Go/自有服务器 → Meting（网易/QQ，有 FLAC）→ GD（网易/Joox）
-     * → 跨源匹配兜底。失败自动换下一个，被拦进冷却跳过。
+     * LX 子源曲目（source=lx:<脚本id>:<键>）的平台回落形态：
+     * 脚本取链/歌词/封面失败后，按子源平台（wy→netease 等）
+     * 还原成平台曲目走内置通道。旧逻辑拿 lx: 来源去匹配通道，
+     * 一个候选都选不上，只能跨源 Joox 兜底，脚本一失败就播不了。
      */
-    private suspend fun streamUrlInner(track: Track, br: Int): String {
-        val candidates = mutableListOf<Channel>()
-        if (goEnabled && track.source in GoMusicApi.SOURCES) candidates += goChannel
-        if (MetingApi.supports(track.source)) candidates += Channel.METING
-        if (track.source in listOf("netease", "joox")) candidates += Channel.GD
-        for (channel in ChannelHealth.ordered(candidates.enabledOnly())) {
-            val started = System.currentTimeMillis()
-            try {
-                val url = when (channel) {
-                    Channel.LOCAL_GO, Channel.REMOTE_GO -> goMusic!!.streamUrl(track, br)
-                    Channel.METING -> MetingApi.streamUrl(track, br)
-                    Channel.GD -> gdStreamUrl(track.source, track.urlId, br)
-                        ?: throw IllegalStateException("GD 空直链")
-                    else -> throw IllegalStateException("不支持的通道")
+    private fun platformTrack(track: Track): Track {
+        val (_, key) = com.xthlove.flymemusic.plugin.LxProtocol
+            .parseLxTrackSource(track.source) ?: return track
+        val platform = try {
+            if (track.extra.isNotBlank()) {
+                JSONObject(track.extra).optString("flymePlatform")
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }.ifBlank {
+            com.xthlove.flymemusic.plugin.LxProtocol.platformOfKey(key) ?: ""
+        }
+        if (platform.isBlank()) return track
+        var fb = track.copy(source = platform)
+        if (platform == "qq") {
+            // LX·QQ 回落必须保留 mid：QQ 内置通道（Meting/Go/
+            // 歌词）认的是 songmid（urlId），数字 songid 拿去
+            // 取链恒失败。mid 可能只在 extra.songmid 里（脚本
+            // 搜索结果），urlId 为空/占位 "0" 时从 extra 补回，
+            // 并把 songmid 写回 extra 供 Go 通道透传。
+            val extraObj = try {
+                if (track.extra.isNotBlank()) JSONObject(track.extra)
+                else JSONObject()
+            } catch (_: Exception) { JSONObject() }
+            val mid = listOf(
+                track.urlId, extraObj.optString("songmid"),
+                track.lyricId, track.id,
+            ).firstOrNull { it.isNotBlank() && it != "0" } ?: ""
+            if (mid.isNotBlank()) {
+                if (extraObj.optString("songmid").isBlank()) {
+                    extraObj.put("songmid", mid)
                 }
-                ChannelHealth.record(channel, true, System.currentTimeMillis() - started)
-                return url
-            } catch (e: Exception) {
-                ChannelHealth.record(
-                    channel, false, System.currentTimeMillis() - started, isBlocked(e),
+                fb = fb.copy(
+                    urlId = mid,
+                    lyricId = fb.lyricId.takeIf {
+                        it.isNotBlank() && it != "0"
+                    } ?: mid,
+                    extra = extraObj.toString(),
                 )
-                // 继续换下一个通道，不再因 GD 被拦直接放弃
             }
         }
-        // 本源全通道失败：跨源匹配兜底（QQ/已下线源经 Joox 再备网易；
-        // 目标音源被用户关掉时不参与跨源回落）
-        val started = System.currentTimeMillis()
-        val cross = if (track.source in listOf("netease", "joox")) {
-            val alt = if (track.source == "joox") "netease" else "joox"
-            if (sourceEnabled(alt)) resolveViaSource(track, alt, br) else null
-        } else {
-            resolveViaJoox(track, br)
+        return fb
+    }
+
+    /** 解析过程中的暂存候选（可疑/未验证/探测被拒）与试听痕迹。 */
+    private class ResolveState(
+        val excludeUrls: Set<String> = emptySet(),
+        val onProgress: ((String) -> Unit)? = null,
+    ) {
+        val stash = mutableListOf<Triple<StreamCandidate, StreamClassification, StreamProbe?>>()
+        /** 试听池：主池全空时最后一搏（见 StreamGuard.pickBest）。 */
+        val previewStash = mutableListOf<Triple<StreamCandidate, StreamClassification, StreamProbe?>>()
+        var sawPreview = false
+        var lastError: Exception? = null
+        var durationMs: Long = 0
+        /** 请求档码率上限（只降不升）：声明码率超限的候选拒绝。 */
+        var maxKbps: Int = Int.MAX_VALUE
+    }
+
+    /**
+     * 试一组候选（某通道的音质阶梯）：逐个产出→探测→判定。
+     * 整曲立即返回；试听/无效记失败并继续换档；可疑/未验证
+     * 先暂存、继续找整曲（软截止后停，暂存兜底）。
+     * 通道健康度按阶段结果记一次，不按档位连环扣分。
+     *
+     * [stopOnPlayableStash] 只给 LX 阶段：LX 是用户选定/启用的
+     * 首选音源，拿到超档完整版或可疑（探测已证是音频、只是
+     * 时长证据不足）候选即视为 LX 成功，立即停下由调用方采用
+     * 暂存，不再试其余 LX 档位/脚本，更不跑内置通道。未验证/
+     * 探测被拒证据太弱，仍继续试其余 LX 候选找可验证的，
+     * LX 阶梯跑完后由调用方优先采用暂存（见 resolveCandidates）。
+     */
+    private suspend fun tryAttempts(
+        attempts: List<suspend () -> StreamCandidate?>,
+        durationMs: Long,
+        channel: Channel?,
+        startedAt: Long,
+        state: ResolveState,
+        stopOnPlayableStash: Boolean = false,
+        stageBudgetMs: Long = 12_000L,
+    ): String? {
+        val stageStarted = System.currentTimeMillis()
+        var stageFailed = false
+        var stageBlocked = false
+        for (attempt in attempts) {
+            // 通道级预算：单个慢通道（GD types=url 实测可挂满
+            // 15s、本地 Go 30s、LX 脚本 15s×多档）不许吃光
+            // 30s 总截止，后面的 Meting/GD 快速通道必须轮得到。
+            // 旧版只有总截止，慢通道串行叠加后整单超时、
+            // 所有音源都播不了，就是这个根因。
+            if (System.currentTimeMillis() - stageStarted > stageBudgetMs) break
+            val elapsed = System.currentTimeMillis() - startedAt
+            // 软截止：已有暂存可用就别再耗；无暂存也别逼近
+            // 30s 硬截止（超时会把暂存一起丢掉变报错）。
+            if (elapsed > SOFT_DEADLINE_MS && state.stash.isNotEmpty()) break
+            if (elapsed > HARD_ATTEMPT_DEADLINE_MS) break
+            // 单次尝试预算封顶：LX 单脚本可跑 15 秒，若在总预算
+            // 后段才启动，旧版会跨过 30 秒硬截止、整单超时把
+            // 已暂存的可播候选一起丢掉。按剩余预算截断本次
+            // 尝试（留 1.5 秒收尾），超时只废这一档、暂存保留。
+            val budgetMs = minOf(RESOLVE_DEADLINE_MS - elapsed - 1_500, 9_000L)
+            if (budgetMs <= 0) break
+            val probed = try {
+                withTimeoutOrNull(budgetMs) {
+                    val c = attempt() ?: return@withTimeoutOrNull null
+                    c.channel = channel
+                    val pr = c.preProbe ?: Http.probeStream(c.url)
+                    if (pr != null && pr.status in 200..299 &&
+                        pr.finalUrl.isNotBlank()
+                    ) {
+                        c.url = pr.finalUrl
+                    }
+                    c to pr
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.lastError = e
+                stageFailed = true
+                if (isBlocked(e)) stageBlocked = true
+                continue
+            }
+            if (probed == null) {
+                // 尝试超时/无候选：记失败继续下一档，不丢暂存
+                stageFailed = true
+                continue
+            }
+            val (candidate, probe) = probed
+            if (candidate.url in state.excludeUrls) {
+                // 重试不许拿回同一条已确认播坏/试听的链
+                candidate.onRejected?.invoke(StreamVerdict.INVALID)
+                stageFailed = true
+                state.onProgress?.invoke("上一条链接不可用，正在换一条…")
+                continue
+            }
+            if (candidate.declaredKbps > state.maxKbps) {
+                // 超请求档不硬拒：LX/QQ 常只回 320k/无损完整版，
+                // 硬拒会把非网易源整批杀掉（周杰伦回归）。记罚分，
+                // 暂存择优时请求档内优先，实在只有它也播。
+                candidate.penalty = 1
+            }
+            state.onProgress?.invoke("已拿到${candidate.label}链接，正在校验完整版…")
+            val cls = StreamGuard.classify(durationMs, candidate, probe)
+            when (cls.verdict) {
+                StreamVerdict.FULL -> {
+                    if (candidate.penalty > 0) {
+                        // 超档完整版先暂存，继续找请求档内整曲；
+                        // LX 阶段例外：已是完整版，暂存即成功，
+                        // 不为省一点码率再跑别的档位/通道（周杰伦
+                        // 回归：超档罚分暂存后跑完所有内置才播）。
+                        state.stash += Triple(candidate, cls, probe)
+                        if (stopOnPlayableStash) break
+                        continue
+                    }
+                    candidate.onAccepted?.invoke()
+                    if (channel != null) {
+                        ChannelHealth.record(
+                            channel, true,
+                            System.currentTimeMillis() - stageStarted,
+                        )
+                    }
+                    return candidate.url
+                }
+                StreamVerdict.PREVIEW, StreamVerdict.INVALID -> {
+                    if (cls.verdict == StreamVerdict.PREVIEW) {
+                        state.sawPreview = true
+                        state.previewStash += Triple(candidate, cls, probe)
+                    }
+                    // 试听/无效链失效缓存，绝不让重试再命中它
+                    candidate.onRejected?.invoke(cls.verdict)
+                    stageFailed = true
+                    state.onProgress?.invoke(
+                        if (cls.verdict == StreamVerdict.PREVIEW) {
+                            "${candidate.label}只有试听片段，正在换源找完整版…"
+                        } else {
+                            "${candidate.label}链接无效，正在换一个…"
+                        },
+                    )
+                }
+                StreamVerdict.SUSPECT, StreamVerdict.UNKNOWN,
+                StreamVerdict.PROBE_BLOCKED -> {
+                    state.stash += Triple(candidate, cls, probe)
+                    // LX 可疑候选（已证是音频）即成功采用，不再
+                    // 加载别的音源；未验证/探测被拒先试完其余
+                    // LX 候选，阶梯结束仍优先于内置（见上）。
+                    if (stopOnPlayableStash &&
+                        cls.verdict == StreamVerdict.SUSPECT
+                    ) break
+                }
+            }
         }
-        ChannelHealth.record(
-            Channel.CROSS, cross != null, System.currentTimeMillis() - started,
-        )
-        return cross ?: throw IllegalStateException(
-            "「${track.name}」暂无可播放链接（各通道均未返回，可能是版权下架）"
+        if (channel != null && stageFailed &&
+            state.stash.none { it.first.channel == channel }
+        ) {
+            ChannelHealth.record(
+                channel, false,
+                System.currentTimeMillis() - stageStarted, stageBlocked,
+            )
+        }
+        return null
+    }
+
+    /**
+     * 直链统一回落链（健康度自适应排序，见 SourceRouter）+
+     * 试听防线（见 StreamGuard）：LX 独占首选（成功含暂存
+     * 可播即采用、不碰其他通道，全失败才回落）→ 本地Go/自有
+     * → Meting → GD → 跨源匹配。每条候选都过时长校验；
+     * 试听自动换档/换通道/换跨源（跨源不再等本源全失败，
+     * 本源只有试听时也走跨源找整曲，如 QQ→Joox）。
+     * 只有可疑候选时用最可信的可疑；全链只有试听时试听池
+     * 最后一搏并如实提示。
+     */
+    private suspend fun streamUrlInner(
+        track: Track,
+        br: Int,
+        onProgress: ((String) -> Unit)?,
+        excludeUrls: Set<String>,
+    ): String {
+        val startedAt = System.currentTimeMillis()
+        val state = ResolveState(excludeUrls, onProgress)
+        state.durationMs = track.durationMs
+        state.maxKbps = if (br >= 999) 900 else br
+        // 总预算到点先捞暂存：旧版 withTimeoutOrNull 包在外层，
+        // 超时直接报错，已暂存的可播候选（LX 慢脚本后段才
+        // 拿到等）全丢。取消在途尝试后用最可信暂存兜底。
+        val resolved = withTimeoutOrNull(RESOLVE_DEADLINE_MS) {
+            resolveCandidates(track, br, startedAt, state)
+        }
+        if (resolved != null) return resolved
+        pickBestStash(state, startedAt)?.let { return it }
+        throw IllegalStateException(
+            "「${track.name}」解析超时（${RESOLVE_DEADLINE_MS / 1000} 秒），" +
+                "网络或音源不稳定，稍后重试或换一首",
         )
     }
 
-    /** GD types=url，码率逐档回落：请求值→320→192→128（只降不升，与网页版一致）。 */
-    private suspend fun gdStreamUrl(source: String, urlId: String, br: Int): String? {
+    private suspend fun resolveCandidates(
+        track: Track,
+        br: Int,
+        startedAt: Long,
+        state: ResolveState,
+    ): String {
+        var durationMs = state.durationMs
+        val fb = platformTrack(track)
+        if (durationMs <= 0) durationMs = fb.durationMs
+        state.durationMs = durationMs
+
+        // 音源顺序（用户纠正）：用什么搜的就先用什么播。
+        // LX 子源搜的歌先 LX；网易/QQ/Joox 等平台搜的歌先
+        // 该平台内置通道，失败/只有试听再回落 LX，最后跨源。
+        // LX 不再无条件最高独占——旧逻辑所有歌先跑 LX 慢脚本，
+        // 吃光预算后内置快速通道轮不到，全部播不了。
+        suspend fun lxStage(): String? {
+            val manager = lx ?: return null
+            state.onProgress?.invoke("正在用自定义音源解析…")
+            val lxAttempts = withTimeoutOrNull(6_000L) {
+                manager.musicUrlCandidates(track, br)
+            } ?: emptyList()
+            if (lxAttempts.isEmpty()) return null
+            tryAttempts(
+                lxAttempts, durationMs, null, startedAt, state,
+                stopOnPlayableStash = true,
+                stageBudgetMs = 14_000L,
+            )?.let { return it }
+            // 只采用 LX 自己的暂存（channel==null），不抢先
+            // 采用内置暂存跳过后面的跨源找完整版
+            val lxStash = state.stash.filter { it.first.channel == null }
+            val best = StreamGuard.pickBest(
+                lxStash, emptyList(), state.durationMs, state.excludeUrls,
+            )
+            if (best != null && !best.second) {
+                best.first.onAccepted?.invoke()
+                return best.first.url
+            }
+            return null
+        }
+
+        suspend fun builtinStage(): String? {
+            val label = Track.SOURCE_LABELS[fb.source] ?: fb.source
+            state.onProgress?.invoke("正在用${label}音源解析…")
+            val candidates = mutableListOf<Channel>()
+            if (goEnabled && fb.source in GoMusicApi.SOURCES) {
+                candidates += goChannel
+            }
+            if (MetingApi.supports(fb.source)) candidates += Channel.METING
+            if (fb.source in listOf("netease", "joox")) {
+                candidates += Channel.GD
+            }
+            for (channel in ChannelHealth.ordered(candidates.enabledOnly())) {
+                val attempts = when (channel) {
+                    Channel.LOCAL_GO, Channel.REMOTE_GO ->
+                        goMusic!!.streamCandidates(fb, br)
+                    Channel.METING -> MetingApi.streamCandidates(fb, br)
+                    Channel.GD -> gdCandidates(fb.source, fb.urlId, br)
+                    else -> emptyList()
+                }
+                tryAttempts(attempts, durationMs, channel, startedAt, state)
+                    ?.let { return it }
+            }
+            return null
+        }
+
+        val searchedViaLx = track.source.startsWith("lx:")
+        val firstStage = if (searchedViaLx) lxStage() else builtinStage()
+        if (firstStage != null) return firstStage
+        state.onProgress?.invoke(
+            if (searchedViaLx) {
+                "自定义音源未拿到可用链接，正在回落内置音源…"
+            } else {
+                "本源未拿到完整版，正在回落自定义音源…"
+            },
+        )
+        val secondStage = if (searchedViaLx) builtinStage() else lxStage()
+        if (secondStage != null) return secondStage
+
+        // 跨源匹配找整曲：QQ/已下线源经 Joox 再备网易；
+        // 网易↔Joox 互备。目标音源被用户关掉时不参与。
+        val crossSources = when (fb.source) {
+            "netease" -> listOf("joox")
+            "joox" -> listOf("netease")
+            else -> listOf("joox", "netease")
+        }
+        for (alt in crossSources) {
+            if (!sourceEnabled(alt)) continue
+            val elapsed = System.currentTimeMillis() - startedAt
+            if (elapsed > SOFT_DEADLINE_MS && state.stash.isNotEmpty()) break
+            if (elapsed > HARD_ATTEMPT_DEADLINE_MS) break
+            val match = matchInSource(fb, alt) ?: continue
+            // 原曲时长未知时借跨源匹配的时长，结尾复核暂存候选
+            if (durationMs <= 0 && match.durationMs > 0) {
+                durationMs = match.durationMs
+                state.durationMs = durationMs
+            }
+            state.onProgress?.invoke(
+                "本源暂无完整版，正在跨源（${Track.SOURCE_LABELS[alt] ?: alt}）找…",
+            )
+            val crossDurationMs = durationMs
+            val attempts = mutableListOf<suspend () -> StreamCandidate?>()
+            if (goEnabled && channelEnabled(goChannel) &&
+                alt in GoMusicApi.SOURCES
+            ) {
+                attempts += goMusic!!.streamCandidates(match, br)
+            }
+            if (channelEnabled(Channel.METING) && MetingApi.supports(alt)) {
+                attempts += MetingApi.streamCandidates(match, br)
+            }
+            if (channelEnabled(Channel.GD)) {
+                attempts += gdCandidates(alt, match.urlId, br)
+            }
+            tryAttempts(
+                attempts, crossDurationMs, Channel.CROSS, startedAt, state,
+            )?.let { return it }
+        }
+        pickBestStash(state, startedAt)?.let { return it }
+        if (state.sawPreview) {
+            throw IllegalStateException(
+                "「${track.name}」各音源只返回试听片段，已换源仍无完整版，" +
+                    "稍后重试或换一首",
+            )
+        }
+        throw IllegalStateException(
+            "「${track.name}」暂无可播放链接（各通道均未返回，可能是版权下架）" +
+                (state.lastError?.message?.let { "：$it" } ?: ""),
+        )
+    }
+
+    /**
+     * 无整曲时用最可信的暂存（可疑 > 未验证 > 探测被拒，同级
+     * 估算时长更长优先）；试听/无效/已排除的坏链永不采用。
+     * 时长后补齐时复核暂存：当初因时长未知判可疑的 60s 片段，
+     * 此时能确认为试听的直接剔除。总预算超时也走这里兜底。
+     */
+    private fun pickBestStash(
+        state: ResolveState,
+        startedAt: Long,
+        allowPreview: Boolean = true,
+    ): String? {
+        val (candidate, isPreview) = StreamGuard.pickBest(
+            state.stash, state.previewStash, state.durationMs, state.excludeUrls,
+        ) ?: return null
+        // LX 阶段判定成功时不许拿试听池充数：只有试听说明 LX
+        // 未成功，须回落内置找完整版（试听最后一搏在全链末尾）。
+        // 此时不触发 onAccepted/进度，候选原样保留在池中。
+        if (isPreview && !allowPreview) return null
+        if (isPreview) {
+            state.onProgress?.invoke("各音源暂无完整版，先播试听片段，稍后可重试换完整版")
+        }
+        candidate.onAccepted?.invoke()
+        candidate.channel?.let { channel ->
+            ChannelHealth.record(
+                channel, !isPreview, System.currentTimeMillis() - startedAt,
+            )
+        }
+        return candidate.url
+    }
+
+    /**
+     * GD types=url 候选（码率逐档回落：请求值→320→192→128，
+     * 只降不升）。响应 JSON 带 size/br（实测整曲 size 与时长
+     * 吻合），一并交给 StreamGuard 判试听；旧代码只取 url
+     * 把 size/br 丢掉。被判试听/无效时失效该参数的内存缓存，
+     * 不让 3 分钟缓存把试听链再喂回来。
+     */
+    private fun gdCandidates(
+        source: String,
+        urlId: String,
+        br: Int,
+    ): List<suspend () -> StreamCandidate?> {
         val ladder = listOf(br, 320, 192, 128).filter { it in 1..br || it == br }
             .distinct().sortedDescending()
-        for (candidate in ladder) {
-            val text = try {
-                call(mapOf(
+        return ladder.map { candidateBr ->
+            suspend {
+                val params = mapOf(
                     "types" to "url", "source" to source,
-                    "id" to urlId, "br" to candidate.toString(),
-                ))
-            } catch (e: GdBlockedException) { throw e
-            } catch (e: Exception) { continue }
-            val url = try { JSONObject(text).optString("url") } catch (e: Exception) { "" }
-            if (url.isNotBlank()) return url
-            // 空直链多为限流抽风：等一下同码率再试一次，再降档
-            delay(900)
-            val retryText = try {
-                call(mapOf(
-                    "types" to "url", "source" to source,
-                    "id" to urlId, "br" to candidate.toString(),
-                ))
-            } catch (e: GdBlockedException) { throw e
-            } catch (e: Exception) { continue }
-            val retryUrl = try { JSONObject(retryText).optString("url") } catch (e: Exception) { "" }
-            if (retryUrl.isNotBlank()) return retryUrl
+                    "id" to urlId, "br" to candidateBr.toString(),
+                )
+                // GD types=url 实测可挂满超时：单次 8s、不重试、
+                // 不走慢代理，空/超时立刻降档或换 Meting/Go，
+                // 不再同档连打两次把总预算吃光
+                val text = call(
+                    params, timeoutMs = 8_000, attempts = 1,
+                    allowProxy = false,
+                )
+                val obj = try { JSONObject(text) } catch (e: Exception) { null }
+                val url = obj?.optString("url") ?: ""
+                if (url.isBlank()) throw IllegalStateException("GD 空直链")
+                StreamCandidate(
+                    url = url,
+                    label = "GD·${candidateBr}k",
+                    declaredKbps = obj?.optInt("br")?.takeIf { it > 0 }
+                        ?: candidateBr,
+                    declaredBytes = obj?.optLong("size") ?: 0,
+                    onRejected = { evictCache(params) },
+                )
+            }
         }
-        return null
     }
 
     suspend fun picUrl(track: Track, size: Int = 500): String? {
         if (track.coverUrl.isNotBlank()) return track.coverUrl
         if (track.picId.startsWith("http")) return track.picId
-        if (track.picId.isBlank() || track.source !in listOf("netease", "joox")) return null
+        // 用户导入的 LX 音源优先级最高：先问脚本，拿不到再走 GD/Meting
+        lx?.tryPic(track)?.let { return it }
+        // LX 子源曲目还原平台形态（wy→netease 等）再补封面
+        val fb = platformTrack(track)
+        if (fb.picId.isBlank() || fb.source !in listOf("netease", "joox")) {
+            return null
+        }
         // 通道开关：GD 关了不走 GD 补封面，Meting 关了不走 Meting 兜底
         if (channelEnabled(Channel.GD)) {
             val text = try {
                 call(mapOf(
-                    "types" to "pic", "source" to track.source,
-                    "id" to track.picId, "size" to size.toString(),
+                    "types" to "pic", "source" to fb.source,
+                    "id" to fb.picId, "size" to size.toString(),
                 ))
+            } catch (e: CancellationException) { throw e
             } catch (e: Exception) { null }
             val url = text?.let {
                 try { JSONObject(it).optString("url") } catch (e: Exception) { "" }
             } ?: ""
             if (url.isNotBlank()) return url
         }
-        if (!channelEnabled(Channel.METING)) return null
-        // GD 补不到封面时 Meting type=pic 兜底（网易）
-        return try { MetingApi.picUrl(track) } catch (e: Exception) { null }
+        if (channelEnabled(Channel.METING)) {
+            // GD 补不到封面时 Meting type=pic 兜底（网易）
+            try {
+                MetingApi.picUrl(fb)?.let { return it }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { /* 封面补不到用渐变占位 */ }
+        }
+        return null
     }
 
     /**
@@ -460,7 +968,9 @@ class GdApi(
                 async {
                     gate3.withPermit {
                         if (resolvingStream) "${t.source}:${t.picId}" to null
-                        else "${t.source}:${t.picId}" to (try { picUrl(t, size) } catch (e: Exception) { null })
+                        else "${t.source}:${t.picId}" to (try { picUrl(t, size) }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { null })
                     }
                 }
             }.awaitAll().toMap()
@@ -474,81 +984,291 @@ class GdApi(
         }
     }
 
+    private fun lyricCacheKey(fb: Track): String =
+        "lyric-cache:v1:${fb.source}:${fb.lyricId}:${fb.name}:" +
+            (fb.artists.firstOrNull() ?: "")
+
+    private fun readLyricCache(fb: Track): List<LyricLine>? {
+        val key = lyricCacheKey(fb)
+        val now = System.currentTimeMillis()
+        synchronized(lyricMemCache) {
+            lyricMemCache[key]?.let { (exp, lines) ->
+                if (exp > now && lines.isNotEmpty()) return lines
+                lyricMemCache.remove(key)
+            }
+        }
+        val f = diskFile(key) ?: return null
+        return try {
+            if (!f.exists()) null
+            else {
+                val raw = BoundedIo.readFileTextCapped(f, BoundedIo.MAX_TEXT_BYTES)
+                    ?: return null
+                val nl = raw.indexOf('\n')
+                val exp = raw.substring(0, nl).toLong()
+                if (exp <= now) { try { f.delete() } catch (_: Exception) { }; null }
+                else {
+                    val arr = JSONArray(raw.substring(nl + 1))
+                    val lines = (0 until arr.length()).map { i ->
+                        val o = arr.getJSONObject(i)
+                        val wordsArr = o.optJSONArray("w")
+                        LyricLine(
+                            timeMs = o.optLong("t"),
+                            text = o.optString("text"),
+                            translation = o.optString("tr"),
+                            words = if (wordsArr == null) emptyList() else
+                                (0 until wordsArr.length()).map { j ->
+                                    val w = wordsArr.getJSONObject(j)
+                                    LyricWord(w.optLong("s"), w.optLong("d"), w.optString("x"))
+                                },
+                            romaji = o.optString("ro"),
+                        )
+                    }.filter { it.text.isNotBlank() || it.words.isNotEmpty() }
+                    lines.takeIf { it.isNotEmpty() }?.also {
+                        synchronized(lyricMemCache) { lyricMemCache[key] = exp to it }
+                    }
+                }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun writeLyricCache(fb: Track, lines: List<LyricLine>) {
+        if (lines.isEmpty()) return
+        val key = lyricCacheKey(fb)
+        val exp = System.currentTimeMillis() + 24 * 3600_000L
+        synchronized(lyricMemCache) {
+            if (lyricMemCache.size > 200) lyricMemCache.clear()
+            lyricMemCache[key] = exp to lines
+            lyricNegativeCache.remove(key)
+        }
+        try {
+            val arr = JSONArray(lines.map { line ->
+                JSONObject()
+                    .put("t", line.timeMs).put("text", line.text)
+                    .put("tr", line.translation).put("ro", line.romaji)
+                    .put("w", JSONArray(line.words.map { w ->
+                        JSONObject().put("s", w.startMs).put("d", w.durMs).put("x", w.text)
+                    }))
+            })
+            diskFile(key)?.writeText("$exp\n$arr")
+        } catch (_: Exception) { }
+    }
+
+    /**
+     * 歌词回落链（超时修复，2026-12-19 用户报 GD types=lyric
+     * HTTP -1 timeout）：旧版各通道串行且超时叠加——网易官方
+     * 20s+20s、LX 无上限、Go 30s、Meting 12s、GD 15s×2 次
+     * +代理 15s×2，GD 并发闸门排队还不计时，整链最长能拖
+     * 一分多钟才放弃，期间歌词一直空白。
+     * 现在：统一缓存先行；每通道硬超时（官方/LX/Meting/Go
+     * 4–6s、GD 6s 单次不走代理）；整链 18s 总截止；任一
+     * 通道超时立即换备用通道，不重试同一坏通道；全失败记
+     * 60s 负缓存。调用方异步执行，失败只空歌词、不卡播放。
+     */
     suspend fun lyric(track: Track): List<LyricLine> {
-        // 歌词统一回落链：本地Go/自有 → Meting（网易/QQ）→ GD/官方
-        if (track.source !in GoMusicApi.SOURCES && track.source !in listOf("netease", "joox", "qq")) {
-            val match = matchInSource(track, "joox") ?: return emptyList()
-            return lyric(match)
+        // LX 子源曲目还原平台形态走平台歌词（标准脚本无 lyric 动作）
+        val fb = platformTrack(track)
+        readLyricCache(fb)?.let { return it }
+        val key = lyricCacheKey(fb)
+        synchronized(lyricNegativeCache) {
+            val until = lyricNegativeCache[key] ?: 0L
+            if (until > System.currentTimeMillis()) return emptyList()
+        }
+        val deadline = System.currentTimeMillis() + 18_000L
+        suspend fun bounded(
+            budgetMs: Long,
+            block: suspend () -> List<LyricLine>,
+        ): List<LyricLine> {
+            val remain = deadline - System.currentTimeMillis()
+            if (remain <= 0) return emptyList()
+            return try {
+                withTimeoutOrNull(minOf(budgetMs, remain)) { block() }
+                    ?: emptyList()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        fun hit(lines: List<LyricLine>): List<LyricLine>? =
+            lines.takeIf { it.isNotEmpty() }?.also { writeLyricCache(fb, it) }
+
+        // 网易云官方 lyric/v1 优先：YRC 逐字+翻译+罗马音一次拿全，
+        // 6s 不回来立刻换 LX/Meting/GD，不再等满 20s+20s
+        if (fb.source == "netease" && fb.lyricId.isNotBlank()) {
+            hit(bounded(6_000) { NeteaseApi().lyricYrc(fb.lyricId) })
+                ?.let { return it }
+        }
+        // 用户导入的 LX 音源：4s 上限，脚本卡住不拖整链
+        lx?.let { manager ->
+            hit(bounded(4_000) { manager.tryLyric(track) })?.let { return it }
+        }
+        if (fb.source !in GoMusicApi.SOURCES &&
+            fb.source !in listOf("netease", "joox", "qq")
+        ) {
+            val remain = deadline - System.currentTimeMillis()
+            val jooxTrack = if (remain <= 0) null else try {
+                withTimeoutOrNull(minOf(6_000L, remain)) {
+                    matchInSource(fb, "joox")
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            if (jooxTrack == null) {
+                synchronized(lyricNegativeCache) {
+                    lyricNegativeCache[key] = System.currentTimeMillis() + 60_000L
+                }
+                return emptyList()
+            }
+            return lyric(jooxTrack)
         }
         val candidates = mutableListOf<Channel>()
-        if (goEnabled && track.source in GoMusicApi.SOURCES) candidates += goChannel
-        if (MetingApi.supports(track.source)) candidates += Channel.METING
-        candidates += if (track.source == "qq") Channel.OFFICIAL else Channel.GD
+        if (goEnabled && fb.source in GoMusicApi.SOURCES) candidates += goChannel
+        if (MetingApi.supports(fb.source)) candidates += Channel.METING
+        candidates += if (fb.source == "qq") Channel.OFFICIAL else Channel.GD
         for (channel in ChannelHealth.ordered(candidates.enabledOnly())) {
+            if (System.currentTimeMillis() >= deadline) break
             val started = System.currentTimeMillis()
-            val lines = try {
-                when (channel) {
-                    Channel.LOCAL_GO, Channel.REMOTE_GO -> goMusic!!.lyric(track)
-                    Channel.METING -> MetingApi.lyric(track)
-                    Channel.OFFICIAL -> ExtraApi.qqLyric(track.lyricId)
-                    Channel.GD -> {
-                        val text = call(
-                            mapOf(
-                                "types" to "lyric", "source" to track.source,
-                                "id" to track.lyricId,
-                            ),
-                        )
-                        val o = JSONObject(text)
-                        parseLrc(o.optString("lyric"), o.optString("tlyric"))
-                    }
-                    else -> emptyList()
-                }
-            } catch (e: Exception) {
-                ChannelHealth.record(
-                    channel, false, System.currentTimeMillis() - started, isBlocked(e),
-                )
-                continue
+            val budget = when (channel) {
+                Channel.GD -> 7_000L
+                else -> 6_000L
             }
-            ChannelHealth.record(
-                channel, lines.isNotEmpty(), System.currentTimeMillis() - started,
-            )
-            if (lines.isNotEmpty()) return lines
+            var failed = false
+            val lines = bounded(budget) {
+                try {
+                    when (channel) {
+                        Channel.LOCAL_GO, Channel.REMOTE_GO -> goMusic!!.lyric(fb)
+                        Channel.METING -> MetingApi.lyric(fb)
+                        Channel.OFFICIAL -> ExtraApi.qqLyric(fb.lyricId)
+                        Channel.GD -> {
+                            // GD 歌词单次 6s、不重试、不走慢代理：
+                            // 超时立即换 Meting/Go/官方备用，不 hammering
+                            val text = call(
+                                mapOf(
+                                    "types" to "lyric", "source" to fb.source,
+                                    "id" to fb.lyricId,
+                                ),
+                                timeoutMs = 6_000,
+                                attempts = 1,
+                                allowProxy = false,
+                            )
+                            val o = JSONObject(text)
+                            parseLrc(o.optString("lyric"), o.optString("tlyric"))
+                        }
+                        else -> emptyList()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed = true
+                    ChannelHealth.record(
+                        channel, false,
+                        System.currentTimeMillis() - started, isBlocked(e),
+                    )
+                    emptyList()
+                }
+            }
+            if (!failed) {
+                ChannelHealth.record(
+                    channel, lines.isNotEmpty(),
+                    System.currentTimeMillis() - started,
+                )
+            }
+            hit(lines)?.let { return it }
+        }
+        synchronized(lyricNegativeCache) {
+            if (lyricNegativeCache.size > 200) lyricNegativeCache.clear()
+            lyricNegativeCache[key] = System.currentTimeMillis() + 60_000L
         }
         return emptyList()
     }
 
-    /** 在目标音源按歌名+歌手匹配同一首歌（同名优先，歌手命中加分）。 */
+    /**
+     * 在目标音源按歌名+歌手匹配同一首歌。歌手必命中、时长过
+     * 阈值才算同一首：旧版歌手只加分不设门槛、时长完全不看，
+     * 同名不同歌手/不同版本（Live 时长差一分钟）也会被当
+     * 跨源整曲播出去，听感就是播错歌。宁可匹配不到报错，
+     * 不拿错歌兜底。
+     */
     private suspend fun matchInSource(track: Track, source: String): Track? {
         if (!sourceEnabled(source)) return null
         val query = track.name + " " + (track.artists.firstOrNull() ?: "")
-        val results = try { search(source, query, 1, 8) } catch (e: Exception) { return null }
+        val results = try { search(source, query, 1, 8) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { return null }
         if (results.isEmpty()) return null
         fun norm(s: String) = s.lowercase()
             .replace(Regex("[\\s()（）《》.,!?'\"-]"), "")
+        fun artistParts(t: Track): List<String> = t.artists
+            .flatMap { it.split("/", "&", "、", ",", "feat.", "Feat.") }
+            .map { norm(it) }.filter { it.isNotBlank() }
         val wantName = norm(track.name)
-        val wantArtist = norm(track.artists.firstOrNull() ?: "")
-        return results.maxByOrNull { r ->
-            var score = 0
-            if (norm(r.name) == wantName) score += 2
-            else if (norm(r.name).contains(wantName) || wantName.contains(norm(r.name))) score += 1
-            if (wantArtist.isNotBlank() && r.artists.any { norm(it).contains(wantArtist) || wantArtist.contains(norm(it)) }) score += 2
-            score
-        }?.takeIf { norm(it.name).contains(wantName) || wantName.contains(norm(it.name)) }
-            ?: results.firstOrNull { norm(it.name) == wantName }
-    }
-
-    private suspend fun resolveViaSource(track: Track, source: String, br: Int): String? {
-        val match = matchInSource(track, source) ?: return null
-        if (goEnabled && channelEnabled(goChannel)) {
-            try { return goMusic!!.streamUrl(match, br) } catch (e: Exception) { /* 回落 GD */ }
+        val wantArtists = artistParts(track)
+        // 歌手别名归一：周杰伦=Jay Chou 等版权歌跨源写法不一，
+        // 严格必命中会把正确完整版全拦下。
+        val aliases = mapOf(
+            "jaychou" to "周杰伦", "周杰倫" to "周杰伦",
+            "jjlin" to "林俊杰", "林俊傑" to "林俊杰",
+            "easonchan" to "陈奕迅", "陳奕迅" to "陈奕迅",
+            "gem" to "邓紫棋", "鄧紫棋" to "邓紫棋",
+            "jolin" to "蔡依林", "蔡依林" to "蔡依林",
+            "mayday" to "五月天", "五月天" to "五月天",
+        )
+        fun canon(a: String) = aliases[a] ?: a
+        fun artistHit(r: Track): Boolean {
+            if (wantArtists.isEmpty()) return true // 原曲无歌手数据时无从校验
+            val got = artistParts(r).map { canon(it) }
+            return wantArtists.map { canon(it) }.any { w ->
+                got.any { g -> g == w || g.contains(w) || w.contains(g) }
+            }
         }
-        if (!channelEnabled(Channel.GD)) return null
-        return gdStreamUrl(source, match.urlId, br)
+        fun durationOk(r: Track): Boolean {
+            if (track.durationMs <= 0 || r.durationMs <= 0) return true
+            val diff = kotlin.math.abs(track.durationMs - r.durationMs)
+            // 阈值：8 秒或曲长 6% 取大者（各源时长口径差几秒
+            // 正常，Live/伴奏/剪辑版差几十秒必须拦下）
+            return diff <= maxOf(8_000L, track.durationMs * 6 / 100)
+        }
+        fun versionTags(t: Track): Set<String> {
+            val text = norm(t.name + " " + t.album)
+            return listOf(
+                "live", "remix", "伴奏", "纯音乐", "instrumental",
+                "acoustic", "demo", "重录", "翻唱", "现场", "演唱会",
+            ).filter { it in text }.toSet()
+        }
+        val wantTags = versionTags(track)
+        fun nameOk(r: Track): Boolean {
+            val name = norm(r.name)
+            return name == wantName || name.contains(wantName) ||
+                wantName.contains(name)
+        }
+        // 第一梯队严格（歌手+时长+版本）；全空时第二梯队放宽
+        // 时长到 25 秒/12%、版本标签只拦伴奏/翻唱——宁可播
+        // 同歌不同剪辑，也不能跨源整批匹配不到全播不了。
+        val strict = results.filter { r ->
+            nameOk(r) && artistHit(r) && durationOk(r) &&
+                versionTags(r) == wantTags
+        }
+        val pool = strict.ifEmpty {
+            results.filter { r ->
+                val diff = kotlin.math.abs(track.durationMs - r.durationMs)
+                nameOk(r) && artistHit(r) &&
+                    (track.durationMs <= 0 || r.durationMs <= 0 ||
+                        diff <= maxOf(25_000L, track.durationMs * 12 / 100)) &&
+                    versionTags(r).none { it in setOf("伴奏", "翻唱", "instrumental") }
+            }
+        }
+        return pool
+            .maxByOrNull { r ->
+                var score = 0
+                if (norm(r.name) == wantName) score += 4
+                if (track.durationMs > 0 && r.durationMs > 0) {
+                    val diffSec = kotlin.math.abs(
+                        track.durationMs - r.durationMs,
+                    ) / 1000
+                    score += (10 - diffSec).coerceAtLeast(0).toInt()
+                }
+                score
+            }
     }
-
-    /** QQ/已下线音源播放：按歌名+歌手在 Joox 重新匹配取直链（备网易）。 */
-    private suspend fun resolveViaJoox(track: Track, br: Int): String? =
-        resolveViaSource(track, "joox", br) ?: resolveViaSource(track, "netease", br)
 
     /** 搜索联想：用网易云 legacy 接口，原生直连。 */
     suspend fun suggestions(query: String): List<String> {

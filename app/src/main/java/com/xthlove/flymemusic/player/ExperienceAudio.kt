@@ -10,7 +10,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /** 人声处理模式（声道差分 mid/side，见 [ExperienceAudioProcessor]）。 */
 enum class VocalMode(val id: String, val label: String) {
@@ -30,7 +29,14 @@ enum class VocalMode(val id: String, val label: String) {
  */
 object ExperienceAudioState {
     @Volatile var vocalMode: VocalMode = VocalMode.OFF
-    @Volatile var vocalStrength: Float = 0.7f
+    @Volatile var vocalStrength: Float = 0.4f
+
+    /**
+     * 节拍抽头是否有人需要（AutoMix 开启时）。关时处理器不喂
+     * 分析器、不拷贝 PCM——旧版无论开关每块 PCM 都拷贝+逐样本
+     * 喂节拍，白耗电。PlayerController/服务按 autoMixEnabled 同步。
+     */
+    @Volatile var beatWanted: Boolean = false
 
     /** 节拍分析器：处理器旁路喂 PCM，AutoMix 读 BPM/相位。 */
     val beat = BeatAnalyzer()
@@ -245,13 +251,18 @@ private class Biquad {
  *   带混响/合唱的人声、偏离中央的人声削不干净，单声道歌曲
  *   无 side 可留、直接透传（削了就没声）。这不是 AI 分轨，
  *   效果上限就是经典 OOPS 声道差分。
- * - 始终 isActive：关闭时只做字节透传 + 节拍抽头（每跳能量
- *   统计，开销可忽略），换来开关即时生效、无需重建音频链。
- *   非 16bit/float PCM 或单声道人声处理时原样透传。
+ * - 始终 isActive（开关即时生效、无需重建音频链）；关闭时
+ *   不逐样本处理、只拷自有 scratch 交出（零拷贝透传会让
+ *   Media3 跳过下游限幅器，全链禁用）；节拍有人需要
+ *   （AutoMix）时只读 duplicate 抽头。人声开时才真正处理。
+ *   非 16bit/float PCM 或单声道人声处理时原样拷贝。
  */
 class ExperienceAudioProcessor : AudioProcessor {
     private var inputFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    // 复用 scratch：旧版 getOutput 后 outputBuffer 置空、每块
+    // PCM 都 allocateDirect 新缓冲，分配抖动会造成欠载杂音
+    private var scratch: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
     // 人声频段提取：mid -> HP300 -> LP3400
@@ -271,8 +282,10 @@ class ExperienceAudioProcessor : AudioProcessor {
             vocalHp.setHighPass(inputAudioFormat.sampleRate, 300.0)
             vocalLp.setLowPass(inputAudioFormat.sampleRate, 3400.0)
             bassLp.setLowPass(inputAudioFormat.sampleRate, 160.0)
-            vocalHp.resetState(); vocalLp.resetState(); bassLp.resetState()
         }
+        // 每次 configure（点歌新流/格式切换）都清滤波残响，
+        // 上一首的 biquad 状态不带进新歌开头炸响
+        vocalHp.resetState(); vocalLp.resetState(); bassLp.resetState()
         return inputAudioFormat
     }
 
@@ -286,17 +299,23 @@ class ExperienceAudioProcessor : AudioProcessor {
         val processable = channels >= 2 &&
             (encoding == C.ENCODING_PCM_16BIT || encoding == C.ENCODING_PCM_FLOAT)
 
-        if (outputBuffer.capacity() < inputBuffer.remaining()) {
-            outputBuffer = ByteBuffer.allocateDirect(inputBuffer.remaining())
+        if (!processable || mode == VocalMode.OFF) {
+            // 节拍抽头只在 AutoMix 需要时做；恒拷自有 scratch
+            // 交出（零拷贝透传会让 Media3 跳过下游限幅器）
+            if (ExperienceAudioState.beatWanted) {
+                tapBeat(inputBuffer.duplicate())
+            }
+            scratch = copyInputToScratch(inputBuffer, scratch)
+            outputBuffer = scratch
+            return
+        }
+        if (scratch.capacity() < inputBuffer.remaining()) {
+            scratch = ByteBuffer.allocateDirect(inputBuffer.remaining())
                 .order(ByteOrder.nativeOrder())
         }
+        outputBuffer = scratch
         outputBuffer.clear()
-
-        if (!processable || mode == VocalMode.OFF) {
-            // 透传 + 节拍抽头（抽头读 duplicate，不消费原缓冲）
-            tapBeat(inputBuffer.duplicate())
-            outputBuffer.put(inputBuffer)
-        } else if (encoding == C.ENCODING_PCM_16BIT) {
+        if (encoding == C.ENCODING_PCM_16BIT) {
             process16(inputBuffer, channels, mode)
         } else {
             processFloat(inputBuffer, channels, mode)
@@ -337,7 +356,9 @@ class ExperienceAudioProcessor : AudioProcessor {
             VocalMode.VOCAL_BOOST -> {
                 val vocalBand = vocalLp.process(vocalHp.process(mid))
                 val sideGain = 1.0 - 0.25 * strength
-                val boost = vocalBand * strength * 0.9
+                // 增益预算：叠加系数封顶 0.30（旧 0.45 满强度
+                // 最坏约 +3.2dB），再过联动软膝天花板 0.89
+                val boost = vocalBand * strength * 0.30
                 outL = mid + side * sideGain + boost
                 outR = mid - side * sideGain + boost
             }
@@ -345,7 +366,7 @@ class ExperienceAudioProcessor : AudioProcessor {
                 val bass = bassLp.process(mid)
                 val midRest = mid - bass
                 val midGain = 1.0 - strength * 0.92
-                val sideGain = 1.0 + 0.4 * strength
+                val sideGain = 1.0 + 0.08 * strength // 增益预算封顶
                 val center = bass + midRest * midGain
                 outL = center + side * sideGain
                 outR = center - side * sideGain
@@ -354,12 +375,10 @@ class ExperienceAudioProcessor : AudioProcessor {
                 outL = l.toDouble(); outR = r.toDouble()
             }
         }
-        // 软削波防爆音（tanh 在小信号区近似线性）
-        return softClip(outL).toFloat() to softClip(outR).toFloat()
+        // 双声道联动连续软膝（共用，天花板 0.89）：旧逐声道
+        // softClip 在 0.85 阈值处跳变约 +0.05，是杂音来源
+        return softKneeClipPair(outL.toFloat(), outR.toFloat())
     }
-
-    private fun softClip(x: Double): Double =
-        if (x in -0.85..0.85) x else tanh(x * 1.15) / tanh(1.15) * 0.98
 
     private fun process16(input: ByteBuffer, channels: Int, mode: VocalMode) {
         input.order(ByteOrder.LITTLE_ENDIAN)
@@ -370,7 +389,9 @@ class ExperienceAudioProcessor : AudioProcessor {
             val r = input.short / 32768f
             // 多于 2 声道的其余声道原样透传
             val extra = ShortArray(channels - 2) { input.short }
-            ExperienceAudioState.beat.feedMono((l + r) * 0.5f)
+            if (ExperienceAudioState.beatWanted) {
+                ExperienceAudioState.beat.feedMono((l + r) * 0.5f)
+            }
             val (ol, orr) = processFrame(l, r, mode, strength)
             outputBuffer.putShort((ol.coerceIn(-1f, 1f) * 32767).toInt().toShort())
             outputBuffer.putShort((orr.coerceIn(-1f, 1f) * 32767).toInt().toShort())
@@ -388,7 +409,9 @@ class ExperienceAudioProcessor : AudioProcessor {
             val l = input.float
             val r = input.float
             val extra = FloatArray(channels - 2) { input.float }
-            ExperienceAudioState.beat.feedMono((l + r) * 0.5f)
+            if (ExperienceAudioState.beatWanted) {
+                ExperienceAudioState.beat.feedMono((l + r) * 0.5f)
+            }
             val (ol, orr) = processFrame(l, r, mode, strength)
             outputBuffer.putFloat(ol)
             outputBuffer.putFloat(orr)

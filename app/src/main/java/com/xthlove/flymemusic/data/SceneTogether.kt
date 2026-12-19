@@ -13,6 +13,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -59,7 +65,186 @@ data class SceneTogetherRoom(
     val syncSeq: Int = 1,
     /** 建房时因本地文件被剔除的歌曲数（仅本机提示，不进编码）。 */
     val droppedLocal: Int = 0,
+    /**
+     * 房主公钥（建房时生成的 EC P-256 密钥对，X.509 编码 Base64）。
+     * 客人首次加入时 pin 住它，之后只跟随该公钥验签通过的状态；
+     * 只知道 6 位口令的人没有私钥，伪造不了房主状态。
+     * 旧版链接/长口令无此字段（空），只能手动粘贴加入、不自动跟随。
+     */
+    val hostPubKey: String = "",
+    /** 房主私钥对本快照的 ECDSA 签名（Base64，见 [TogetherHostAuth]）。 */
+    val hostSig: String = "",
 )
+
+/**
+ * 房主身份与状态签名。
+ *
+ * 为什么不用 HMAC：HMAC 密钥一旦发给客人验签，拿到口令进频道的人
+ * 也能拿到密钥反过来伪造。非对称签名则私钥只在房主本机内存里，
+ * 公钥随快照公开，客人 pin 公钥后逐条验签。
+ * 首次 pin 的信任来源：官网 KV 快照（写入口令保护，见 _worker.js）
+ * 或用户亲手粘贴的链接；纯口令实时加入且 KV 无快照时为 TOFU
+ * （信任进房后第一份验签自洽的状态），之后公钥变化一律拒绝。
+ */
+object TogetherHostAuth {
+    /** syncSeq 绝对上限：房主每同步一次 +1，10 万次远超真实房间寿命。 */
+    const val MAX_SYNC_SEQ = 100_000
+    /** 客人接受的单次 seq 跳跃上限，防伪造大 seq 锁死后续真更新。 */
+    const val MAX_SEQ_JUMP = 10_000
+
+    @Volatile private var hostPrivateKey: PrivateKey? = null
+    @Volatile private var ownPubKey: String = ""
+    @Volatile private var pinnedPubKey: String = ""
+    @Volatile private var pinnedRoomId: String = ""
+
+    /** 建房：生成一次性房主密钥对，返回公钥（Base64）；失败返回空。 */
+    fun newHostKeyPair(): String = try {
+        val gen = KeyPairGenerator.getInstance("EC")
+        gen.initialize(ECGenParameterSpec("secp256r1"))
+        val pair = gen.generateKeyPair()
+        hostPrivateKey = pair.private
+        ownPubKey = Base64.getEncoder().encodeToString(pair.public.encoded)
+        pinnedPubKey = ""; pinnedRoomId = ""
+        ownPubKey
+    } catch (e: Exception) {
+        hostPrivateKey = null; ownPubKey = ""
+        ""
+    }
+
+    /** 用房主私钥给快照签名；无私钥/签名失败返回 null（不发无签名状态）。 */
+    fun sign(room: SceneTogetherRoom): SceneTogetherRoom? {
+        val key = hostPrivateKey ?: return null
+        if (ownPubKey.isBlank() || room.roomId.isBlank()) return null
+        return try {
+            val unsigned = room.copy(hostPubKey = ownPubKey, hostSig = "")
+            val sig = Signature.getInstance("SHA256withECDSA").apply {
+                initSign(key); update(canonical(unsigned))
+            }.sign()
+            unsigned.copy(hostSig = Base64.getEncoder().encodeToString(sig))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 验签：公钥/签名齐全、seq 在合理范围、签名对快照内容成立。 */
+    fun verify(room: SceneTogetherRoom): Boolean {
+        if (room.roomId.isBlank() || room.hostPubKey.isBlank() ||
+            room.hostSig.isBlank() || room.syncSeq !in 1..MAX_SYNC_SEQ
+        ) return false
+        return try {
+            val pub = KeyFactory.getInstance("EC").generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(room.hostPubKey)))
+            Signature.getInstance("SHA256withECDSA").apply {
+                initVerify(pub); update(canonical(room.copy(hostSig = "")))
+            }.verify(Base64.getDecoder().decode(room.hostSig))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 客人加入房间时 pin 房主公钥：快照验签通过才 pin；
+     * 无签名/验签失败的旧版快照不 pin（之后不自动跟随任何广播）。
+     * 同时清掉本机可能残留的房主私钥（客人身份不能再签状态）。
+     */
+    fun pinForGuest(room: SceneTogetherRoom) {
+        hostPrivateKey = null; ownPubKey = ""
+        if (verify(room)) {
+            pinnedPubKey = room.hostPubKey; pinnedRoomId = room.roomId
+        } else {
+            pinnedPubKey = ""; pinnedRoomId = ""
+        }
+    }
+
+    /** 自动跟随的门槛：已 pin、同房间、公钥与 pin 一致且验签通过。 */
+    fun isPinnedAndValid(room: SceneTogetherRoom): Boolean =
+        pinnedPubKey.isNotBlank() && pinnedRoomId == room.roomId &&
+            pinnedPubKey == room.hostPubKey && verify(room)
+
+    /** 当前期望的房主公钥（房主看自己的，客人看 pin 的）；无则空。 */
+    fun expectedHostPubKey(): String =
+        ownPubKey.ifBlank { pinnedPubKey }
+
+    /** 本机是房主且这份快照确由本机房主私钥签名（广播前自检）。 */
+    fun isOwnHostRoom(room: SceneTogetherRoom): Boolean =
+        ownPubKey.isNotBlank() && ownPubKey == room.hostPubKey && verify(room)
+
+    fun clear() {
+        hostPrivateKey = null; ownPubKey = ""
+        pinnedPubKey = ""; pinnedRoomId = ""
+    }
+
+    /**
+     * 给房主事件（如 host_left）签名：覆盖 事件名|房间号|时刻，
+     * 与状态快照签名分开——旧版客人忽略未知事件，新版客人验签后
+     * 才认「房主离开」，知道口令的人伪造不了（重放旧签名会因
+     * 时刻过期被拒，见 verifyHostEvent 的时效窗）。
+     */
+    fun signHostEvent(roomId: String, event: String, atMs: Long): String {
+        val key = hostPrivateKey ?: return ""
+        if (ownPubKey.isBlank() || roomId.isBlank()) return ""
+        return try {
+            val sig = Signature.getInstance("SHA256withECDSA").apply {
+                initSign(key)
+                update("flyme-together-event-v1|$event|$roomId|$atMs"
+                    .toByteArray(Charsets.UTF_8))
+            }.sign()
+            Base64.getEncoder().encodeToString(sig)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** 验房主事件签名：公钥须与 pin 一致（或本机房主公钥），时刻在 ±10 分钟内。 */
+    fun verifyHostEvent(
+        roomId: String, event: String, atMs: Long, sigB64: String,
+    ): Boolean {
+        val expected = expectedHostPubKey()
+        if (expected.isBlank() || sigB64.isBlank() || roomId.isBlank()) return false
+        if (pinnedRoomId.isNotBlank() && pinnedRoomId != roomId) return false
+        if (abs(System.currentTimeMillis() - atMs) > 10 * 60_000L) return false
+        return try {
+            val pub = KeyFactory.getInstance("EC").generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(expected)))
+            Signature.getInstance("SHA256withECDSA").apply {
+                initVerify(pub)
+                update("flyme-together-event-v1|$event|$roomId|$atMs"
+                    .toByteArray(Charsets.UTF_8))
+            }.verify(Base64.getDecoder().decode(sigB64))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** seq 单调校验：必须变大，但单次跳跃不得超过上限（防锁死）。 */
+    fun isAcceptableSeq(newSeq: Int, lastSeq: Int): Boolean =
+        newSeq in 1..MAX_SYNC_SEQ && newSeq > lastSeq &&
+            newSeq - lastSeq <= MAX_SEQ_JUMP
+
+    /**
+     * 签名覆盖的规范字节串：长度前缀逐字段拼接，避免字段边界歧义；
+     * 不依赖 JSONObject 键序/GZIP 头时间戳，跨设备重算一致。
+     */
+    private fun canonical(room: SceneTogetherRoom): ByteArray {
+        val sb = StringBuilder("flyme-together-v1")
+        fun field(v: Any) {
+            val s = v.toString()
+            sb.append('|').append(s.length).append(':').append(s)
+        }
+        field(room.roomId); field(room.syncSeq); field(room.anchorAtMs)
+        field(room.positionMs); field(room.playing); field(room.startIndex)
+        field(room.hostName); field(room.roomName); field(room.hostPubKey)
+        field(room.tracks.size)
+        for (t in room.tracks) {
+            field(t.source); field(t.id); field(t.name)
+            field(t.artists.joinToString("\u0001")); field(t.album)
+            field(t.picId); field(t.urlId); field(t.lyricId)
+            field(t.durationMs); field(t.coverUrl); field(t.albumId)
+            field(t.artistIds.joinToString("\u0001")); field(t.isVip)
+        }
+        return sb.toString().toByteArray(Charsets.UTF_8)
+    }
+}
 
 enum class SceneTogetherRole { HOST, GUEST }
 
@@ -72,8 +257,12 @@ data class SceneTogetherMember(
     val nickname: String,
     val role: SceneTogetherRole,
     val joinedAtMs: Long,
-    /** 本机（我）/ 链接携带 / 本地登记 */
+    /** 本机（我）/ 链接携带 / 本地登记 / 实时在线 / 已离开 */
     val origin: String,
+    /** Supabase Presence key（实时名单去重/认出自己用；本地登记为空）。 */
+    val presenceKey: String = "",
+    /** 是否本机自己（按 presenceKey 认定，不靠昵称猜）。 */
+    val isMe: Boolean = false,
 )
 
 object SceneTogetherLink {
@@ -102,6 +291,8 @@ object SceneTogetherLink {
         if (shareable.isEmpty()) return null
         val capped = shareable.take(MAX_TRACKS)
         val idx = capped.indexOfFirst { it.key == s.current.key }
+        // seq 到顶不再生成更新（防溢出/锁死客人），需退出重建房间
+        if ((base?.syncSeq ?: 0) >= TogetherHostAuth.MAX_SYNC_SEQ) return null
         return SceneTogetherRoom(
             tracks = capped,
             startIndex = if (idx >= 0) idx else 0,
@@ -113,6 +304,9 @@ object SceneTogetherLink {
             roomName = roomName.ifBlank { base?.roomName ?: "" },
             syncSeq = (base?.syncSeq ?: 0) + 1,
             droppedLocal = s.queue.size - shareable.size,
+            // 同步更新沿用建房公钥；签名由会话层对新快照重新签
+            hostPubKey = base?.hostPubKey ?: "",
+            hostSig = "",
         )
     }
 
@@ -126,6 +320,8 @@ object SceneTogetherLink {
             put("pos", room.positionMs)
             put("play", room.playing)
             if (room.hostName.isNotBlank()) put("host", room.hostName)
+            if (room.hostPubKey.isNotBlank()) put("hpub", room.hostPubKey)
+            if (room.hostSig.isNotBlank()) put("hsig", room.hostSig)
             put("tracks", JSONArray(room.tracks.map { t ->
                 t.copy(extra = "", localUri = "").toJson()
             }))
@@ -140,9 +336,12 @@ object SceneTogetherLink {
     /** 解析链接（兼容 v1 旧链接）或裸 payload；失败返回 null。 */
     fun decode(text: String): SceneTogetherRoom? { return try {
         val payload = extractPayload(text.trim()) ?: return null
+        // 深链任何人都能构造：压缩前/后都设上限，防 GZIP 炸弹 OOM
+        if (payload.length > 512 * 1024) return null
         val bytes = Base64.getUrlDecoder().decode(payload)
-        val jsonText = GZIPInputStream(ByteArrayInputStream(bytes))
-            .readBytes().toString(Charsets.UTF_8)
+        val jsonText = GZIPInputStream(ByteArrayInputStream(bytes)).use {
+            BoundedIo.readTextCapped(it, 2 * 1024 * 1024)
+        }
         val o = JSONObject(jsonText)
         if (o.optInt("v") !in 1..VERSION) return null
         val arr = o.optJSONArray("tracks") ?: return null
@@ -150,16 +349,21 @@ object SceneTogetherLink {
             .filter { it.id.isNotBlank() && it.name.isNotBlank() && it.source != "local" }
             .take(MAX_TRACKS)
         if (tracks.isEmpty()) return null
+        // seq 越界（含 Int.MAX_VALUE 锁死客人）直接判无效，不做 coerce 兜底
+        val seq = o.optLong("seq", 1)
+        if (seq !in 1..TogetherHostAuth.MAX_SYNC_SEQ.toLong()) return null
         SceneTogetherRoom(
             tracks = tracks,
             startIndex = o.optInt("i").coerceIn(0, tracks.lastIndex),
             anchorAtMs = o.optLong("at"),
-            positionMs = o.optLong("pos").coerceAtLeast(0),
+            positionMs = o.optLong("pos").coerceIn(0, 86_400_000L),
             playing = o.optBoolean("play", true),
             hostName = o.optString("host"),
             roomId = o.optString("rid"),
             roomName = o.optString("rname"),
-            syncSeq = o.optInt("seq", 1).coerceAtLeast(1),
+            syncSeq = seq.toInt(),
+            hostPubKey = o.optString("hpub"),
+            hostSig = o.optString("hsig"),
         )
     } catch (e: Exception) {
         null
@@ -280,7 +484,9 @@ object SceneTogetherCode {
         }
         if (readByte() != 'F'.code || readByte() != 'T'.code || readByte() != 2) return null
         val roomId = text()
-        val seq = varLong().toInt()
+        val seqLong = varLong()
+        if (seqLong !in 1..TogetherHostAuth.MAX_SYNC_SEQ.toLong()) return null
+        val seq = seqLong.toInt()
         val anchorAtMs = varLong() * 1000
         val positionMs = varLong()
         val startIndex = readByte()
@@ -305,7 +511,7 @@ object SceneTogetherCode {
             startIndex = startIndex.coerceIn(0, tracks.lastIndex),
             anchorAtMs = anchorAtMs, positionMs = positionMs, playing = playing,
             hostName = hostName, roomId = roomId, roomName = roomName,
-            syncSeq = seq.coerceAtLeast(1),
+            syncSeq = seq,
         )
     } catch (e: Exception) {
         null
@@ -383,6 +589,28 @@ object SceneTogetherShortCode {
     const val API = "https://flyme-music-android.pages.dev/api/together"
     private val CODE_RE = Regex("^[A-Z0-9]{6}$")
 
+    /**
+     * KV 写令牌：首次发布某口令时服务端生成并返回，之后覆盖同一口令
+     * 必须带令牌（服务端只存其 SHA-256）。令牌按口令存本机 Store，
+     * 不进分享文案；知道口令的人只能读快照、改不了快照。
+     */
+    @Volatile private var storeRef: Store? = null
+    private val memoryTokens = mutableMapOf<String, String>()
+
+    fun attachStore(store: Store) { storeRef = store }
+
+    private fun tokenFor(code: String): String =
+        memoryTokens[code]
+            ?: storeRef?.getString("togetherWriteToken:$code", "")?.ifBlank { null }
+                ?.also { memoryTokens[code] = it }
+            ?: ""
+
+    private fun saveToken(code: String, token: String) {
+        if (token.isBlank()) return
+        memoryTokens[code] = token
+        storeRef?.putString("togetherWriteToken:$code", token)
+    }
+
     /** 归一化用户输入：去空格横线、大写、易混字符纠正；非 6 位返回空。 */
     fun normalize(text: String): String {
         val cleaned = text.uppercase().filter { it.isLetterOrDigit() }
@@ -393,32 +621,150 @@ object SceneTogetherShortCode {
 
     fun isShortCode(text: String): Boolean = normalize(text).isNotEmpty()
 
-    /** 发布/更新快照，返回 6 位口令；传 existingCode 时写回同一口令。 */
-    suspend fun publish(room: SceneTogetherRoom, existingCode: String = ""): String? {
+    /** KV 存取结果：code/room 与 error 人话二选一，失败不再静默。 */
+    data class KvResult(
+        val code: String = "",
+        val room: SceneTogetherRoom? = null,
+        val error: String = "",
+    )
+
+    private fun kvErrorHuman(error: String): String = when (error) {
+        // 2026-12-18 实测官网 /api/together 返回 503 kv_not_bound：
+        // Pages 项目没绑 TOGETHER_KV，快照存取全灭。必须如实告诉
+        // 房主/客人这一步断了，而不是让他们以为口令本身有问题。
+        "kv_not_bound" -> "官网口令服务还没开通（服务端 KV 未绑定）"
+        "write_token_required" -> "这个口令已被占用，写不进官网快照"
+        "rate_limited" -> "官网口令服务请求太频繁，稍后再试"
+        "not_found" -> "官网没有这个口令的快照（房主没存上或已过期）"
+        "bad_code" -> "口令格式不对"
+        "bad_payload" -> "房间快照数据不合规，官网拒收"
+        else -> "官网口令服务出错（$error）"
+    }
+
+    /**
+     * 发布/更新快照（详细版）：成功返回口令，失败返回人话原因。
+     * 传 existingCode 时写回同一口令；只发布房主签名过的快照；
+     * 已有口令覆盖必须带写令牌，令牌不对服务端 403 不硬闯。
+     */
+    suspend fun publishDetailed(
+        room: SceneTogetherRoom, existingCode: String = "",
+    ): KvResult {
+        if (!TogetherHostAuth.verify(room)) {
+            return KvResult(error = "房间快照签名自检没过，没存官网")
+        }
         return try {
+            val wanted = normalize(existingCode)
             val body = JSONObject().apply {
                 put("payload", SceneTogetherLink.encode(room))
-                if (existingCode.isNotBlank()) put("code", existingCode)
+                if (wanted.isNotEmpty()) {
+                    put("code", wanted)
+                    tokenFor(wanted).takeIf { it.isNotBlank() }
+                        ?.let { put("writeToken", it) }
+                }
             }
-            val resp = Http.postJson(API, body.toString(), timeoutMs = 12_000)
-            val code = JSONObject(resp).optString("code").uppercase()
-            code.takeIf { CODE_RE.matches(it) }
+            val resp = JSONObject(Http.postJson(API, body.toString(), timeoutMs = 12_000))
+            val error = resp.optString("error")
+            if (error.isNotBlank()) return KvResult(error = kvErrorHuman(error))
+            val code = resp.optString("code").uppercase()
+            if (!CODE_RE.matches(code)) {
+                return KvResult(error = "官网返回的口令格式不对")
+            }
+            saveToken(code, resp.optString("writeToken"))
+            KvResult(code = code)
         } catch (e: Exception) {
-            null
+            KvResult(error = "连不上官网口令服务（网络问题）")
         }
     }
 
-    /** 按短口令取房间快照；口令不存在/过期/服务不可用返回 null。 */
-    suspend fun fetch(code: String): SceneTogetherRoom? {
+    /** 发布/更新快照，返回 6 位口令；失败返回 null（详细原因见 publishDetailed）。 */
+    suspend fun publish(room: SceneTogetherRoom, existingCode: String = ""): String? =
+        publishDetailed(room, existingCode).code.ifBlank { null }
+
+    /**
+     * 按短口令取房间快照（详细版）：区分服务未开通/快照不存在/
+     * 签名验不过/断网，加入失败时能说清断在哪一步。
+     * KV 里的快照也必须房主验签通过才算数（无签名旧快照一律拒绝，
+     * 24 小时过期后自然消失），防止 KV 被写入口令绕过时客人跟随假状态。
+     */
+    suspend fun fetchDetailed(code: String): KvResult {
         val normalized = normalize(code)
-        if (normalized.isEmpty()) return null
+        if (normalized.isEmpty()) return KvResult(error = "口令格式不对（要 6 位字母数字）")
         return try {
             val resp = Http.get("$API?code=$normalized", timeoutMs = 12_000)
-            val payload = JSONObject(resp).optString("payload")
-            if (payload.isBlank()) null else SceneTogetherLink.decode(payload)
+            val obj = JSONObject(resp)
+            val error = obj.optString("error")
+            if (error.isNotBlank()) return KvResult(error = kvErrorHuman(error))
+            val payload = obj.optString("payload")
+            if (payload.isBlank()) {
+                return KvResult(error = "官网没有这个口令的快照（房主没存上或已过期）")
+            }
+            val room = SceneTogetherLink.decode(payload)
+                ?: return KvResult(error = "官网快照解析不了（数据损坏或版本不一致）")
+            if (!TogetherHostAuth.verify(room)) {
+                return KvResult(error = "官网快照的房主签名验不过，已拒绝")
+            }
+            KvResult(code = normalized, room = room)
         } catch (e: Exception) {
-            null
+            KvResult(error = "连不上官网口令服务（网络问题）")
         }
+    }
+
+    /** 按短口令取房间快照；失败返回 null（详细原因见 fetchDetailed）。 */
+    suspend fun fetch(code: String): SceneTogetherRoom? = fetchDetailed(code).room
+}
+
+/**
+ * 一起听深链（0.3.0 C 批）：
+ * - App 链接 flymemusic://together/<6位口令>（Manifest VIEW intent-filter 直达房间）；
+ * - 官网链接 https://flyme-music-android.pages.dev/together/<口令>（落地页尝试拉起
+ *   App，未安装则提示下载 + 显示口令；已装 App 时系统也可能直接给 App 打开）；
+ * - 旧长链接 flymemusic://together?d=<payload> 保持原样兼容。
+ * 分享文案同时带官网链接与口令：对方没装 App 也能先看落地页下载，
+ * 装了点链接直达房间，链接被吞时还能手输口令。
+ */
+object TogetherDeepLink {
+    const val SITE = "https://flyme-music-android.pages.dev"
+
+    fun appLink(code: String): String =
+        "flymemusic://together/${SceneTogetherShortCode.normalize(code).ifBlank { code }}"
+
+    fun webLink(code: String): String =
+        "$SITE/together/${SceneTogetherShortCode.normalize(code).ifBlank { code }}"
+
+    /** 分享房间的系统分享文案（链接 + 口令双保险）。 */
+    fun shareText(roomName: String, code: String): String {
+        val title = if (roomName.isNotBlank()) "「$roomName」" else ""
+        return "来 Flyme Music 一起听$title，点链接直接进房间：${webLink(code)}" +
+            "（房间口令 $code，没装 App 打开链接下载）"
+    }
+
+    /**
+     * 把外部打开的 URI 归一化成一起听页能直接吃的加入输入：
+     * 短口令形态返回 6 位口令；旧长链接（?d=）原样返回；
+     * 不是一起听链接返回 null。兼容：
+     * flymemusic://together/ABC123、flymemusic://together?code=ABC123、
+     * https://flyme-music-android.pages.dev/together/ABC123（及 ?code=）。
+     */
+    fun parseJoinInput(uriText: String): String? {
+        val text = uriText.trim()
+        if (text.isBlank()) return null
+        val lower = text.lowercase()
+        val isApp = lower.startsWith("flymemusic://together")
+        val isWeb = lower.startsWith("$SITE/together")
+        if (!isApp && !isWeb) return null
+        // 旧长链接 payload：整串交给页面 decodeAny
+        if (text.contains("d=") && SceneTogetherLink.decode(text) != null) return text
+        // ?code=ABC123
+        Regex("""[?&]code=([A-Za-z0-9]{6})""").find(text)?.let {
+            SceneTogetherShortCode.normalize(it.groupValues[1])
+                .takeIf { c -> c.isNotEmpty() }?.let { c -> return c }
+        }
+        // /together/ABC123（允许尾随斜杠与查询串）
+        Regex("""/together/([A-Za-z0-9]{6})(?:[/?#]|$)""").find(text)?.let {
+            SceneTogetherShortCode.normalize(it.groupValues[1])
+                .takeIf { c -> c.isNotEmpty() }?.let { c -> return c }
+        }
+        return null
     }
 }
 
@@ -462,13 +808,70 @@ object SceneTogetherMembersStore {
  * [state]：room/role/members/silent/lastSyncSeq 即共听状态，
  * 不要另建一套。离开页面会话继续（客人漂移校正），退出房间才停。
  */
+enum class TogetherDelivery { SENT, PENDING, FAILED }
+
 data class TogetherChatMsg(
     val nickname: String, val text: String, val atMs: Long, val mine: Boolean = false,
+    /** 消息 id（outbox 补发去重用；旧版消息无此字段为空）。 */
+    val id: String = "",
+    /** 本机发出消息的送达态：PENDING=断线未发出、重连自动补发；不假发送成功。 */
+    val delivery: TogetherDelivery = TogetherDelivery.SENT,
 )
 
+/** 我发出的点歌/加歌申请（客人侧状态：待审批/未送达/被拒可重申请）。 */
+data class MyTogetherRequest(
+    val requestId: String,
+    val kind: String, // track / add
+    val trackIndex: Int = -1,
+    val track: Track? = null,
+    val trackName: String = "",
+    /** pending 待房主审批 / undelivered 未送达待补发 / rejected 被房主拒绝 */
+    val status: String = "pending",
+    val atMs: Long = System.currentTimeMillis(),
+    /** 点的是哪首歌（source:id）；重申请按 key 在当前队列里找，不认旧下标。 */
+    val trackKey: String = track?.key ?: "",
+    /** 申请时看到的房间队列版本（room.syncSeq）；房主据此知道队列是否已变。 */
+    val queueVersion: Int = 0,
+)
+
+/**
+ * 成员申请（房主审批队列）：
+ * - kind="track"：点歌，申请切到队列里的某首（request_track 事件）。
+ *   新版客人带 trackKey + queueVersion（申请时看到的 syncSeq），
+ *   房主按 key 在当前队列里定位，队列增删重排后也不会错播到别的歌；
+ *   旧版客人只带 index + name，房主校验该下标处歌名一致才认，
+ *   对不上就回「队列已变化」结果，绝不按下标硬播。
+ * - kind="add"：0.3.0 客人搜歌加歌申请（request_add 事件，track 为申请曲目），
+ *   房主一键通过后入队并广播新状态。旧版房主不认识 request_add 会直接忽略，
+ *   旧版客人收到 request_result 同样忽略，协议向后兼容。
+ * 同一人对同一首歌的重复申请合并为一条（mergedRequestIds 记下被合并的
+ * reqId，审批结果逐个回给每个 reqId，旧版客人也不会等不到回音）。
+ */
 data class TogetherRequest(
     val nickname: String, val trackIndex: Int, val trackName: String, val atMs: Long,
-)
+    val kind: String = "track",
+    val track: Track? = null,
+    val requestId: String = "",
+    /** 点歌目标的 key（旧版协议由房主按 index+name 校验后补齐）；加歌即 track.key。 */
+    val trackKey: String = track?.key ?: "",
+    /** 客人申请时看到的队列版本（syncSeq）；旧版客人无此字段为 0。 */
+    val queueVersion: Int = 0,
+    /** 同人同歌被合并进来的其他 reqId（审批结果要逐个通知）。 */
+    val mergedRequestIds: List<String> = emptyList(),
+) {
+    val isAdd: Boolean get() = kind == "add" && track != null
+    /** 这条申请一共被申请了几次（首发 + 合并次数），UI 如实展示。 */
+    val applyCount: Int get() = 1 + mergedRequestIds.size
+    val allRequestIds: List<String>
+        get() = (listOf(requestId) + mergedRequestIds).filter { it.isNotBlank() }
+}
+
+/**
+ * 点歌/审批动作的真实结果（页面直接拿 message 给用户看）：
+ * ok=false 时什么都没发生（没播放、没入队、没发假成功回执），
+ * message 写明原因；不允许调用方无条件 toast「已通过/已切到」。
+ */
+data class TogetherActionResult(val ok: Boolean, val message: String)
 
 object SceneTogetherSession {
     data class State(
@@ -491,6 +894,24 @@ object SceneTogetherSession {
         val chat: List<TogetherChatMsg> = emptyList(),
         /** 成员点歌/切歌申请（房主可见，可一键播放）。 */
         val requests: List<TogetherRequest> = emptyList(),
+        /** 我发出的申请（客人侧：被拒保留、可一键重申请）。 */
+        val myRequests: List<MyTogetherRequest> = emptyList(),
+        /** 未读聊天条数（不在一起听页时累积，进页清零；入口角标用）。 */
+        val unreadChat: Int = 0,
+        /** 房主已确认离开（签名 host_left）：房间结束态，不再跟随校正。 */
+        val hostLeft: Boolean = false,
+        /** 房主实时名单消失（疑似掉线，未收到离开广播）：等待重连。 */
+        val hostOffline: Boolean = false,
+        /** 本房间是否公开上大厅（仅房主；默认私密，创建时可选、房内可切换）。 */
+        val isPublicLobby: Boolean = false,
+        /** 大厅发布状态人话（已上大厅/未开通/被占用…）；空表示私密房不展示。 */
+        val lobbyStatus: String = "",
+        /**
+         * 官网口令快照状态人话（仅房主）：空=已存上或未尝试；
+         * 非空=没存上及原因，此时朋友只能在房主在线时实时加入，
+         * 页面必须明说，不能让房主以为口令离线也能用。
+         */
+        val kvStatus: String = "",
     ) {
         val isInRoom: Boolean get() = room != null
         val isHost: Boolean get() = role == SceneTogetherRole.HOST
@@ -505,11 +926,109 @@ object SceneTogetherSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
     private var hostWatchJob: Job? = null
+    /** 大厅心跳（仅公开房房主）：周期 upsert 人数/正在播，退出时取消并删行。 */
+    private var lobbyJob: Job? = null
+    private var rtCollectJob: Job? = null
+    /** 一起听页是否在前台（聊天未读判定；页面 DisposableEffect 设置）。 */
+    @Volatile private var chatVisible = false
+    /** 已见聊天 id（outbox 补发/重连重放去重）。 */
+    private val seenChatIds = mutableSetOf<String>()
+    /** 房主已处理过的申请 reqId（补发重放不重复进审批队列）。 */
+    private val seenRequestIds = mutableSetOf<String>()
+    /** 曾在实时名单里见过房主（之后消失才判掉线，进房初期不误判）。 */
+    @Volatile private var seenHostOnline = false
+
+    /** outbox：断线时未发出的广播（聊天/申请），重连后按序补发。 */
+    private data class OutboxItem(
+        val event: String, val payload: org.json.JSONObject,
+        val chatId: String = "", val requestId: String = "",
+    )
+    private val outbox = mutableListOf<OutboxItem>()
+
+    /** 页面进出一起听页时调用：可见即清未读。 */
+    fun setChatVisible(visible: Boolean) {
+        chatVisible = visible
+        if (visible && _state.value.unreadChat > 0) {
+            _state.value = _state.value.copy(unreadChat = 0)
+        }
+    }
+
+    private fun bumpUnread(cur: State): State =
+        if (chatVisible || cur.silent) cur
+        else cur.copy(unreadChat = (cur.unreadChat + 1).coerceAtMost(99))
+
+    /**
+     * 发广播，失败进 outbox。返回是否已发出。
+     * 聊天/申请都走这里，断线不假成功、重连补发（见 flushOutbox）。
+     */
+    private fun broadcastOrQueue(
+        event: String, payload: org.json.JSONObject,
+        chatId: String = "", requestId: String = "",
+    ): Boolean {
+        if (TogetherRealtime.broadcastEvent(event, payload)) return true
+        synchronized(outbox) {
+            if (outbox.size < 50) {
+                outbox.add(OutboxItem(event, payload, chatId, requestId))
+            }
+        }
+        return false
+    }
+
+    /** 重连后补发 outbox；仍失败的留队等下次连接。 */
+    private fun flushOutbox() {
+        val items = synchronized(outbox) { outbox.toList().also { outbox.clear() } }
+        if (items.isEmpty()) return
+        val stillPending = mutableListOf<OutboxItem>()
+        var sentChatIds = emptySet<String>()
+        var sentRequestIds = emptySet<String>()
+        for (item in items) {
+            if (TogetherRealtime.broadcastEvent(item.event, item.payload)) {
+                if (item.chatId.isNotBlank()) sentChatIds += item.chatId
+                if (item.requestId.isNotBlank()) sentRequestIds += item.requestId
+            } else {
+                stillPending.add(item)
+            }
+        }
+        if (stillPending.isNotEmpty()) {
+            synchronized(outbox) { outbox.addAll(0, stillPending) }
+        }
+        if (sentChatIds.isNotEmpty() || sentRequestIds.isNotEmpty()) {
+            val cur = _state.value
+            _state.value = cur.copy(
+                chat = cur.chat.map {
+                    if (it.id in sentChatIds) {
+                        it.copy(delivery = TogetherDelivery.SENT)
+                    } else it
+                },
+                myRequests = cur.myRequests.map {
+                    if (it.requestId in sentRequestIds &&
+                        it.status == "undelivered"
+                    ) it.copy(status = "pending") else it
+                },
+                status = if (cur.silent) cur.status
+                    else "已重连，未送达的消息已补发",
+            )
+        }
+    }
     private var storeRef: Store? = null
     private var playerRef: PlayerController? = null
+    /** 本机发出的申请 id（客人匹配房主 request_result 用）。 */
+    private val myRequestIds = mutableSetOf<String>()
+    /** 最近处理过的深链，避免返回房间页时重复自动加入/弹提示。 */
+    private var lastDeepLinkHandled: String = ""
 
-    /** 页面进房前注入 Store（Supabase 配置读取）；可重复调用。 */
-    fun attachStore(store: Store) { storeRef = store }
+    /** 深链只处理一次：同一链接重复进入页面返回 false。 */
+    fun claimDeepLink(link: String): Boolean {
+        if (link.isBlank() || link == lastDeepLinkHandled) return false
+        lastDeepLinkHandled = link
+        return true
+    }
+
+    /** 页面进房前注入 Store（Supabase 配置/KV 写令牌读取）；可重复调用。 */
+    fun attachStore(store: Store) {
+        storeRef = store
+        SceneTogetherShortCode.attachStore(store)
+    }
 
     /** 启动 Supabase 实时通道（失败自动重连，会话层另有 KV/长链接兜底）。 */
     private fun startRealtime(code: String, nickname: String, role: SceneTogetherRole) {
@@ -519,8 +1038,12 @@ object SceneTogetherSession {
             onStateRoom = { room ->
                 scope.launch {
                     val cur = _state.value
+                    // 只跟随同房间、pin 公钥验签通过、seq 单调且跳跃合理的状态；
+                    // 知道口令进频道伪造的广播在这里被挡掉
                     if (cur.role == SceneTogetherRole.GUEST &&
-                        room.syncSeq > cur.lastSyncSeq
+                        cur.room != null && room.roomId == cur.room.roomId &&
+                        TogetherHostAuth.isPinnedAndValid(room) &&
+                        TogetherHostAuth.isAcceptableSeq(room.syncSeq, cur.lastSyncSeq)
                     ) {
                         playerRef?.let { applySyncUpdate(it, room) }
                     }
@@ -531,11 +1054,41 @@ object SceneTogetherSession {
                     val cur = _state.value
                     if (cur.room == null || online.isEmpty()) return@launch
                     val local = cur.members.filter { it.origin == "本地登记" }
+                    val ownKey = TogetherRealtime.ownPresenceKey
+                    val marked = online.map {
+                        it.copy(isMe = ownKey.isNotBlank() &&
+                            it.presenceKey == ownKey)
+                    }
+                    val hostOnline = marked.any {
+                        it.role == SceneTogetherRole.HOST
+                    }
+                    if (hostOnline) seenHostOnline = true
+                    // 客人视角：房主曾在线、现在从实时名单消失且没收到
+                    // 签名离开广播 → 判掉线等待重连（不误报房间结束）；
+                    // 房主回来自动清除。名单本身每次 presence_diff 实时刷新。
+                    val hostOffline = cur.role == SceneTogetherRole.GUEST &&
+                        !cur.hostLeft && seenHostOnline && !hostOnline
+                    val newMembers = marked.sortedBy {
+                        if (it.role == SceneTogetherRole.HOST) 0 else 1
+                    } + local.filter { l ->
+                        marked.none { it.nickname == l.nickname }
+                    }
                     _state.value = cur.copy(
-                        members = online.sortedBy {
-                            if (it.role == SceneTogetherRole.HOST) 0 else 1
-                        } + local,
+                        members = newMembers,
+                        hostOffline = hostOffline,
+                        status = when {
+                            cur.silent -> cur.status
+                            hostOffline -> "房主好像掉线了，正在等他重连…"
+                            cur.hostOffline && hostOnline -> "房主已重连，继续同步"
+                            else -> cur.status
+                        },
                     )
+                    // 公开房人数变了立刻刷新大厅（人数不变不发，防 presence 抖动刷接口）
+                    if (cur.isHost && cur.isPublicLobby &&
+                        newMembers.size != cur.members.size
+                    ) {
+                        publishLobbyOnce()
+                    }
                 }
             },
             onRequestState = {
@@ -545,47 +1098,107 @@ object SceneTogetherSession {
                 scope.launch { handleRoomEvent(event, payload) }
             },
         )
-        scope.launch {
+        // 单 collector：重复进房/重连不叠加收集器（旧版每次 start 都新开一个）
+        rtCollectJob?.cancel()
+        rtCollectJob = scope.launch {
             TogetherRealtime.state.collect { rt ->
                 val cur = _state.value
                 if (cur.room != null) {
                     _state.value = cur.copy(
                         realtime = rt.connected, realtimeStatus = rt.status)
                 }
+                // 重连成功：补发断线期间积压的聊天/申请
+                if (rt.connected) flushOutbox()
             }
         }
     }
 
-    /** 房主监听本地播放变化（切歌/暂停/继续）自动实时广播。 */
+    /**
+     * 房主监听本地播放变化自动实时广播：切歌/暂停/继续之外，
+     * 拖进度（seek）与改队列（增删/重排/清空）同样广播——
+     * 旧版只看曲目与播放态，房主拖进度/改队列客人永远跟不上，
+     * 还会被客人侧旧锚点漂移校正的观感掩盖。
+     * seek 判定：实际位置与「上次位置 + 流逝时间」偏差 >2.5 秒
+     * （正常播放/缓冲偏差远小于此；暂停时位置跳变即 seek）。
+     * 广播节流：两次同步至少间隔 800ms，连续拖动合并为尾随一次。
+     */
     private fun startHostWatch(player: PlayerController) {
         hostWatchJob?.cancel()
         hostWatchJob = scope.launch {
             var lastKey = player.state.value.current?.key
             var lastPlaying = player.state.value.isPlaying
+            var lastQueueSig = player.state.value.queue
+                .joinToString("\u0001") { it.key }
+            var lastPosMs = player.currentPositionMs()
+            var lastTickAt = System.currentTimeMillis()
+            var lastSyncAt = 0L
+            var pendingSync = false
             while (true) {
-                delay(1_500)
+                delay(700)
                 if (!_state.value.isHost) break
                 val s = player.state.value
-                if (s.current?.key != lastKey || s.isPlaying != lastPlaying) {
-                    lastKey = s.current?.key; lastPlaying = s.isPlaying
-                    if (!s.loading) hostSync(player)
+                val now = System.currentTimeMillis()
+                val pos = player.currentPositionMs()
+                val queueSig = s.queue.joinToString("\u0001") { it.key }
+                val expectedPos = if (lastPlaying && s.isPlaying &&
+                    s.current?.key == lastKey
+                ) lastPosMs + (now - lastTickAt) else lastPosMs
+                val seeked = s.current?.key == lastKey && !s.loading &&
+                    abs(pos - expectedPos) > 2_500
+                val changed = s.current?.key != lastKey ||
+                    s.isPlaying != lastPlaying || queueSig != lastQueueSig ||
+                    seeked
+                lastKey = s.current?.key; lastPlaying = s.isPlaying
+                lastQueueSig = queueSig; lastPosMs = pos; lastTickAt = now
+                if (changed && !s.loading) pendingSync = true
+                if (pendingSync && !s.loading && now - lastSyncAt >= 800) {
+                    pendingSync = false
+                    lastSyncAt = now
+                    hostSync(player)
                 }
             }
         }
     }
 
-    /** 创建房间（房主）：以当前队列建房，返回房间快照供生成链接/口令。 */
+    /**
+     * 创建房间（房主）：以当前队列建房，返回房间快照供生成链接/口令。
+     * publicLobby 默认 false（私密房，只靠口令/链接加入）；true 时
+     * 房主心跳把房名/人数/正在播发布到一起听大厅（TogetherLobby），
+     * 大厅未开通也不影响建房，lobbyStatus 如实提示。
+     */
     fun createAsHost(
         player: PlayerController,
         nickname: String,
         roomName: String,
+        publicLobby: Boolean = false,
     ): SceneTogetherRoom? {
-        val room = SceneTogetherLink.roomFromPlayer(player, nickname, roomName)
-            ?: return null
+        // 建房先生成一次性房主密钥对，快照签名后才算房间成立；
+        // 失败原因写 lastCreateError，页面原样提示，不再一律
+        // 报「队列里没有可分享的在线歌曲」误导排查
+        lastCreateError = ""
+        if (TogetherHostAuth.newHostKeyPair().isBlank()) {
+            lastCreateError = "建房失败：房主签名密钥生成不了（系统加密组件异常）"
+            return null
+        }
+        val unsigned = SceneTogetherLink.roomFromPlayer(player, nickname, roomName)
+            ?: run {
+                TogetherHostAuth.clear()
+                lastCreateError = "建房失败：队列里没有可分享的在线歌曲" +
+                    "（本地文件对方播不了，先放一首在线歌）"
+                return null
+            }
+        val room = TogetherHostAuth.sign(unsigned)
+            ?: run {
+                TogetherHostAuth.clear()
+                lastCreateError = "建房失败：房间快照签名失败，请重试"
+                return null
+            }
+        stopLobbyHeartbeat(remove = true) // 上一间公开房的大厅行先撤下
         job?.cancel(); job = null
+        seenHostOnline = false
         val me = SceneTogetherMember(
             nickname.ifBlank { "房主" }, SceneTogetherRole.HOST,
-            System.currentTimeMillis(), "本机（我）")
+            System.currentTimeMillis(), "本机（我）", isMe = true)
         playerRef = player
         _state.value = State(
             room = room, role = SceneTogetherRole.HOST,
@@ -594,11 +1207,84 @@ object SceneTogetherSession {
             status = "房间已创建，把短口令发给朋友",
             silent = _state.value.silent,
             shortCode = room.roomId,
+            isPublicLobby = publicLobby,
+            lobbyStatus = if (publicLobby) "正在上大厅…" else "",
         )
         startRealtime(room.roomId, me.nickname, SceneTogetherRole.HOST)
         TogetherRealtime.broadcastState(room)
         startHostWatch(player)
+        if (publicLobby) startLobbyHeartbeat()
         return room
+    }
+
+    /**
+     * 房主切换公开/私密：公开即开始心跳上大厅，私密即停心跳并删大厅行。
+     * 非房主调用无效果。发布失败只更新 lobbyStatus，不动房间本身。
+     */
+    fun setPublicLobby(publicLobby: Boolean) {
+        val cur = _state.value
+        if (!cur.isHost || cur.room == null) return
+        if (cur.isPublicLobby == publicLobby) return
+        if (!publicLobby) stopLobbyHeartbeat(remove = true)
+        _state.value = cur.copy(
+            isPublicLobby = publicLobby,
+            lobbyStatus = if (publicLobby) "正在上大厅…" else "",
+        )
+        if (publicLobby) startLobbyHeartbeat()
+    }
+
+    /** 停大厅心跳；remove=true 时顺手删大厅行（退房/转私密/换房前调用）。 */
+    private fun stopLobbyHeartbeat(remove: Boolean) {
+        lobbyJob?.cancel(); lobbyJob = null
+        val cur = _state.value
+        if (remove && cur.isHost && cur.isPublicLobby && cur.room != null) {
+            val code = cur.shortCode.ifBlank { cur.room.roomId }
+            scope.launch { TogetherLobby.removeRoom(storeRef, code) }
+        }
+    }
+
+    /**
+     * 大厅心跳：立即发布一次，之后每 TogetherLobby.HEARTBEAT_MS
+     * 用最新人数（实时成员名单）与正在播（房主当前曲）刷新大厅行；
+     * updated_at 由服务端写 now()，超 TogetherLobby.FRESH_MS 没心跳
+     * 大厅自动过滤（崩溃/断网不留假房间）。切歌时 hostSync 也会
+     * 顺手触发一次即时心跳（见 hostSync），不用等满 20 秒。
+     */
+    private fun startLobbyHeartbeat() {
+        lobbyJob?.cancel()
+        lobbyJob = scope.launch {
+            while (true) {
+                publishLobbyOnce()
+                delay(TogetherLobby.HEARTBEAT_MS)
+                if (!_state.value.isHost || !_state.value.isPublicLobby) break
+            }
+        }
+    }
+
+    /** 发布一次大厅行；失败原因写回 lobbyStatus（成功写「已上大厅」）。 */
+    private suspend fun publishLobbyOnce() {
+        val cur = _state.value
+        val room = cur.room ?: return
+        if (!cur.isHost || !cur.isPublicLobby) return
+        val current = playerRef?.state?.value?.current
+            ?: room.tracks.getOrNull(room.startIndex)
+        val error = TogetherLobby.publishHeartbeat(
+            store = storeRef,
+            code = cur.shortCode.ifBlank { room.roomId },
+            roomName = room.roomName.ifBlank { "一起听房间" },
+            hostName = cur.myNickname,
+            memberCount = cur.members.size.coerceAtLeast(1),
+            nowTitle = current?.name ?: "",
+            nowArtist = current?.artistText ?: "",
+            isPlaying = playerRef?.state?.value?.isPlaying ?: room.playing,
+        )
+        // 发布期间可能已退房/转私密，别把旧状态写回新会话
+        val after = _state.value
+        if (after.isHost && after.isPublicLobby && after.roomId == room.roomId) {
+            _state.value = after.copy(
+                lobbyStatus = error ?: "已上大厅，陌生人也能在列表里看到并加入",
+            )
+        }
     }
 
     /**
@@ -608,20 +1294,42 @@ object SceneTogetherSession {
     fun hostSync(player: PlayerController): SceneTogetherRoom? {
         val cur = _state.value
         if (!cur.isHost) return null
-        val room = SceneTogetherLink.roomFromPlayer(
+        val unsigned = SceneTogetherLink.roomFromPlayer(
             player, cur.myNickname, cur.room?.roomName ?: "", base = cur.room,
         ) ?: return null
+        // 签名失败就不广播（宁可不同步，也不发客人无法验真伪的状态）
+        val room = TogetherHostAuth.sign(unsigned) ?: return null
         _state.value = cur.copy(
             room = room,
             status = if (cur.silent) cur.status
                 else "已同步 #${room.syncSeq}（实时广播给成员）",
         )
         TogetherRealtime.broadcastState(room)
+        // 公开房切歌/暂停后立刻刷新大厅「正在播」，不等下一轮心跳
+        if (_state.value.isPublicLobby) scope.launch { publishLobbyOnce() }
         return room
     }
 
     fun setShortCode(code: String) {
         if (code.isNotBlank()) _state.value = _state.value.copy(shortCode = code)
+    }
+
+    /** 最近一次建房失败的人话原因（createAsHost 返回 null 时页面提示用）。 */
+    @Volatile var lastCreateError: String = ""
+        private set
+
+    /**
+     * 官网口令快照发布结果回写（页面发布后调用）：
+     * error 空=已存上，清空提示；非空=没存上，房内明说
+     * 朋友只能在房主在线时实时加入、别关 App。
+     */
+    fun setKvStatus(error: String) {
+        val cur = _state.value
+        if (!cur.isHost || cur.room == null) return
+        val text = if (error.isBlank()) ""
+            else "口令快照没存上官网（$error）：朋友只能在你保持" +
+                "在线、App 开着时实时加入，你退出房间口令就失效"
+        if (cur.kvStatus != text) _state.value = cur.copy(kvStatus = text)
     }
 
     /**
@@ -661,10 +1369,15 @@ object SceneTogetherSession {
     /** 加入房间（客人）：对齐进度播放并启动漂移校正。 */
     fun join(player: PlayerController, room: SceneTogetherRoom, nickname: String, shortCode: String = "") {
         val silent = _state.value.silent
+        // pin 房主公钥（验签通过才 pin）；旧版无签名快照加入后不自动跟随广播
+        TogetherHostAuth.pinForGuest(room)
+        stopLobbyHeartbeat(remove = true) // 若上一身份是公开房房主，先撤大厅行
         job?.cancel(); job = null
+        seenHostOnline = false
         val now = System.currentTimeMillis()
         val me = SceneTogetherMember(
-            nickname.ifBlank { "我" }, SceneTogetherRole.GUEST, now, "本机（我）")
+            nickname.ifBlank { "我" }, SceneTogetherRole.GUEST, now,
+            "本机（我）", isMe = true)
         val host = SceneTogetherMember(
             room.hostName.ifBlank { "房主" }, SceneTogetherRole.HOST,
             room.anchorAtMs, "链接携带")
@@ -676,37 +1389,95 @@ object SceneTogetherSession {
             shortCode = shortCode.ifBlank { room.roomId },
             status = "已加入，正在与房主进度对齐",
         )
-        startRealtime(
-            shortCode.ifBlank { room.roomId }, me.nickname, SceneTogetherRole.GUEST)
+        // 实时频道恒以房间号为 topic（KV 口令可能与房间号不同，别混用）
+        startRealtime(room.roomId, me.nickname, SceneTogetherRole.GUEST)
         startGuestSync(player, room)
     }
 
     /**
-     * 仅凭 6 位口令经 Supabase 实时通道加入：进频道索取房主状态，
-     * 最多等 8 秒；超时/连不上返回 false，页面回落官网 KV 快照。
+     * 仅凭 6 位口令加入（详细版）：优先取官网 KV 快照（写令牌
+     * 保护、已验签）pin 房主公钥；KV 没有时再进 Supabase 实时
+     * 频道索取房主状态，只接受房间号与口令一致且验签自洽的
+     * 第一份状态（TOFU pin）。实时等待 20 秒、每 2.5 秒重发
+     * 一次索取（旧版只发一次等 8 秒：房主在重连退避/切后台
+     * 窗口里就整段错过，KV 又没快照兜底时必失败）。
+     * 成功返回 null；失败返回人话原因，说清断在哪一步：
+     * 口令格式 / 官网快照 / 频道订阅 / 房主不在线 / 签名验不过。
      */
-    suspend fun joinByCode(
+    suspend fun joinByCodeDetailed(
         player: PlayerController, code: String, nickname: String,
-    ): Boolean {
+    ): String? {
         val normalized = SceneTogetherShortCode.normalize(code)
-        if (normalized.isEmpty()) return false
+        if (normalized.isEmpty()) {
+            return "加入失败：口令格式不对，要 6 位字母数字（检查有没有抄错）"
+        }
         playerRef = player
+        val kv = SceneTogetherShortCode.fetchDetailed(normalized)
+        if (kv.room != null) {
+            join(player, kv.room, nickname, normalized)
+            return null
+        }
         val received = kotlinx.coroutines.CompletableDeferred<SceneTogetherRoom?>()
         TogetherRealtime.start(
             store = storeRef, code = normalized,
             nickname = nickname.ifBlank { "我" }, role = SceneTogetherRole.GUEST,
-            onStateRoom = { room -> if (!received.isCompleted) received.complete(room) },
+            onStateRoom = { room ->
+                if (room.roomId == normalized && TogetherHostAuth.verify(room) &&
+                    !received.isCompleted
+                ) received.complete(room)
+            },
             onPresence = { },
             onRequestState = { null },
         )
-        val room = kotlinx.coroutines.withTimeoutOrNull(8_000) { received.await() }
-        if (room == null) {
+        val deadline = System.currentTimeMillis() + 20_000
+        var room: SceneTogetherRoom? = null
+        try {
+            while (room == null && System.currentTimeMillis() < deadline) {
+                // 订阅确认后首发索取在 TogetherRealtime 内完成；
+                // 这里周期重发，覆盖房主重连/索取丢失的窗口
+                TogetherRealtime.requestState()
+                room = kotlinx.coroutines.withTimeoutOrNull(2_500) { received.await() }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
             TogetherRealtime.stop()
-            return false
+            throw e
         }
-        join(player, room, nickname, normalized)
-        return true
+        if (room != null) {
+            join(player, room, nickname, normalized)
+            return null
+        }
+        // 先读诊断再 stop（stop 会清订阅确认标记）
+        val subscribed = TogetherRealtime.joinConfirmed ||
+            TogetherRealtime.isConnected
+        val sawHost = TogetherRealtime.sawHostPresence
+        val dropReason = TogetherRealtime.lastStateDropReason
+        val rtError = TogetherRealtime.lastError
+            .ifBlank { TogetherRealtime.state.value.detail }
+        TogetherRealtime.stop()
+        val kvPart = "官网快照也取不到（${kv.error}）"
+        return when {
+            dropReason.isNotBlank() ->
+                "加入失败：收到房主状态但被拒（$dropReason）。" +
+                    "双方 App 版本可能不一致，请都更新到同一版本再试；$kvPart"
+            !subscribed ->
+                "加入失败：实时频道没连上" +
+                    (if (rtError.isNotBlank()) "（$rtError）" else "") +
+                    "。检查网络后重试；$kvPart，或让房主发邀请链接"
+            !sawHost ->
+                "加入失败：频道已连上，但没看到房主在线——房主可能" +
+                    "已退出房间、切后台断线，或口令抄错。让房主回到" +
+                    "一起听页保持在线再试；$kvPart"
+            else ->
+                "加入失败：看到房主在线，但他一直没回播放状态——" +
+                    "房主的实时通道可能假死，让房主退出房间重新建房" +
+                    "再发新口令；$kvPart"
+        }
     }
+
+    /** 仅凭 6 位口令加入；成功 true（失败原因见 joinByCodeDetailed）。 */
+    suspend fun joinByCode(
+        player: PlayerController, code: String, nickname: String,
+    ): Boolean = joinByCodeDetailed(player, code, nickname) == null
 
     /**
      * 成员跟随房主同步更新（粘贴新链接/口令）。
@@ -717,22 +1488,98 @@ object SceneTogetherSession {
         val cur = _state.value
         val sameRoom = cur.room != null && room.roomId.isNotBlank() &&
             cur.room.roomId == room.roomId
-        if (sameRoom && room.syncSeq <= cur.lastSyncSeq) return false
+        if (sameRoom) {
+            // 同房间自动跟随：必须 pin 公钥验签通过 + seq 单调合理跳跃
+            if (!TogetherHostAuth.isPinnedAndValid(room)) return false
+            if (!TogetherHostAuth.isAcceptableSeq(room.syncSeq, cur.lastSyncSeq)) {
+                return false
+            }
+            if (cur.hostLeft) return false // 房间已结束，不再被旧状态拉回
+        }
         if (!sameRoom) {
+            // 经此入口换房间只接受签名状态（手动粘贴旧链接走 join，不受此限）
+            if (!TogetherHostAuth.verify(room)) return false
             join(player, room, cur.myNickname, cur.shortCode)
             return true
         }
         _state.value = cur.copy(
             room = room,
+            hostOffline = false,
             status = if (cur.silent) cur.status
                 else "已跟随房主同步更新 #${room.syncSeq}",
         )
-        startGuestSync(player, room)
+        alignGuestToRoom(player, room)
+        ensureGuestLoop(player)
         return true
     }
 
+    /**
+     * 把客人播放器对齐到房主快照：
+     * - 目标曲目与当前曲目相同（房主拖进度/改队列/暂停继续）：
+     *   只 seek/暂停/继续 + 原地对齐队列顺序，不 playQueue 重载——
+     *   重载会让客人闪断重连、位置被旧锚点拉回；
+     * - 目标曲目不同（房主切歌）：整队 playQueue 到目标位置。
+     */
+    private fun alignGuestToRoom(player: PlayerController, room: SceneTogetherRoom) {
+        val (expIndex, expPos) =
+            SceneTogetherLink.expectedAt(room, System.currentTimeMillis())
+        val target = room.tracks.getOrNull(expIndex) ?: return
+        val s = player.state.value
+        if (s.current?.key != target.key) {
+            startGuestSync(player, room)
+            return
+        }
+        reconcileGuestQueue(player, room)
+        when {
+            room.playing && !player.state.value.isPlaying &&
+                !player.state.value.loading -> player.togglePlay()
+            !room.playing && player.state.value.isPlaying -> player.pause()
+        }
+        val drift = player.currentPositionMs() - expPos
+        if (abs(drift) > 1_200) player.seekTo(expPos)
+    }
+
+    /**
+     * 原地把本机队列对齐到房主队列（不打断当前曲目）：
+     * 先删房主队列里没有的（从后往前删、不动当前曲），
+     * 再逐位移动/补齐缺失曲目。重复曲目按出现次数对齐。
+     */
+    private fun reconcileGuestQueue(player: PlayerController, room: SceneTogetherRoom) {
+        val targetKeys = room.tracks.map { it.key }
+        if (player.state.value.queue.map { it.key } == targetKeys) return
+        val allowance = targetKeys.groupingBy { it }.eachCount().toMutableMap()
+        val queueNow = player.state.value.queue
+        val keep = BooleanArray(queueNow.size)
+        queueNow.forEachIndexed { i, t ->
+            val left = allowance[t.key] ?: 0
+            if (left > 0) {
+                keep[i] = true
+                allowance[t.key] = left - 1
+            }
+        }
+        for (i in queueNow.lastIndex downTo 0) {
+            if (!keep[i] && i != player.state.value.currentIndex) {
+                player.removeFromQueue(i)
+            }
+        }
+        for (i in room.tracks.indices) {
+            val curQueue = player.state.value.queue
+            if (curQueue.getOrNull(i)?.key == room.tracks[i].key) continue
+            val j = (i + 1 until curQueue.size)
+                .firstOrNull { curQueue[it].key == room.tracks[i].key }
+            if (j != null) {
+                player.moveInQueue(j, i)
+            } else {
+                // 缺失曲目：追加到队尾再移到目标位（当前曲不断）
+                player.addToQueue(room.tracks[i])
+                val last = player.state.value.queue.lastIndex
+                if (last > i) player.moveInQueue(last, i)
+            }
+        }
+    }
+
+    /** 客人首次对齐（进房/房主切歌）：整队播放到锚点推算位置。 */
     private fun startGuestSync(player: PlayerController, room: SceneTogetherRoom) {
-        job?.cancel()
         val (index, pos) = SceneTogetherLink.expectedAt(room, System.currentTimeMillis())
         player.playQueue(room.tracks, index, startPositionMs = pos)
         if (!room.playing) {
@@ -743,48 +1590,65 @@ object SceneTogetherSession {
                 }
                 // 期间可能已收到新同步更新，只暂停仍是这份快照的情况
                 if (_state.value.room?.syncSeq == room.syncSeq &&
-                    _state.value.room?.roomId == room.roomId
+                    _state.value.room?.roomId == room.roomId &&
+                    _state.value.room?.playing == false
                 ) player.pause()
             }
         }
+        ensureGuestLoop(player)
+    }
+
+    /**
+     * 客人漂移校正循环（单实例）：每 2 秒按最新房主快照推算，
+     * 曲目不一致切歌、漂移 >1.5 秒 seek；每约 6 秒拉官网 KV
+     * 快照兜底（实时通道断时房主更新仍能到达，seq 单调校验
+     * 保证旧快照不会把客人拉回旧锚点）。
+     */
+    private fun ensureGuestLoop(player: PlayerController) {
+        if (job?.isActive == true) return
         job = scope.launch {
             var pollTick = 0
             while (true) {
                 delay(2_000)
-                // 短口令成员：每约 6 秒拉一次官网快照，房主同步更新自动跟随
+                val curState = _state.value
+                if (curState.role != SceneTogetherRole.GUEST ||
+                    curState.room == null || curState.hostLeft
+                ) break
                 pollTick++
-                val code = _state.value.shortCode
-                if (code.isNotBlank() && pollTick % 3 == 0 &&
-                    _state.value.role == SceneTogetherRole.GUEST
-                ) {
+                val code = curState.shortCode
+                if (code.isNotBlank() && pollTick % 3 == 0) {
                     val fresh = SceneTogetherShortCode.fetch(code)
                     val curRoom = _state.value.room
                     if (fresh != null && curRoom != null &&
                         fresh.roomId == curRoom.roomId &&
-                        fresh.syncSeq > curRoom.syncSeq
+                        TogetherHostAuth.isPinnedAndValid(fresh) &&
+                        TogetherHostAuth.isAcceptableSeq(
+                            fresh.syncSeq, curRoom.syncSeq)
                     ) {
-                        _state.value = _state.value.copy(
-                            room = fresh,
-                            status = if (_state.value.silent) _state.value.status
-                                else "已自动跟随房主同步更新 #${fresh.syncSeq}",
-                        )
-                        startGuestSync(player, fresh)
-                        break
+                        applySyncUpdate(player, fresh)
+                        continue
                     }
                 }
                 val cur = _state.value.room ?: break
-                if (_state.value.role != SceneTogetherRole.GUEST) break
-                if (!cur.playing) continue
                 val s = player.state.value
-                if (s.loading || !s.isPlaying) continue
+                if (s.loading) continue
+                if (!cur.playing) {
+                    // 房主已暂停（广播可能漏掉、KV 已更新）：跟随暂停
+                    if (s.isPlaying) player.pause()
+                    continue
+                }
+                if (!s.isPlaying) continue // 客人自己暂停，不强行拉起
                 val (expIndex, expPos) =
                     SceneTogetherLink.expectedAt(cur, System.currentTimeMillis())
-                val indexMismatch = s.currentIndex != expIndex
-                val drift = if (indexMismatch) 0L
+                val expTrack = cur.tracks.getOrNull(expIndex) ?: continue
+                // 按曲目 key 判定而非下标：队列有重复曲目/刚对齐顺序时
+                // 下标差不该触发整队重载把进度拉回旧锚点
+                val trackMismatch = s.current?.key != expTrack.key
+                val drift = if (trackMismatch) 0L
                     else player.currentPositionMs() - expPos
                 _state.value = _state.value.copy(lastDriftMs = drift)
                 when {
-                    indexMismatch -> {
+                    trackMismatch -> {
                         player.playQueue(cur.tracks, expIndex, startPositionMs = expPos)
                         bump("已切到房主当前歌曲并对齐")
                     }
@@ -806,85 +1670,682 @@ object SceneTogetherSession {
         )
     }
 
+    /**
+     * 按 trackKey 在队列里定位：下标提示处正好是这首就用它
+     * （队列里有重复曲目时尊重客人点的那一首），否则找离提示
+     * 下标最近的同 key 位置；队列里没有返回 -1。
+     */
+    private fun resolveTrackIndex(
+        queue: List<Track>, trackKey: String, hintIndex: Int,
+    ): Int {
+        if (trackKey.isBlank() || queue.isEmpty()) return -1
+        if (queue.getOrNull(hintIndex)?.key == trackKey) return hintIndex
+        return queue.indices.filter { queue[it].key == trackKey }
+            .minByOrNull { abs(it - hintIndex.coerceAtLeast(0)) } ?: -1
+    }
+
+    /** 房主当前真实队列（播放器队列优先，房间快照兜底；快照最多 50 首）。 */
+    private fun hostQueueTracks(room: SceneTogetherRoom): List<Track> =
+        playerRef?.state?.value?.queue?.takeIf { it.isNotEmpty() } ?: room.tracks
+
+    /**
+     * 在审批队列里找这条申请的最新版本（合并后 mergedRequestIds
+     * 会变，UI 手里的旧对象不能直接拿来删/批）。找不到 = 已被
+     * 处理过（批准/拒绝/挤掉），调用方必须如实报「已处理」，
+     * 不能重复播放或再发一份假结果。
+     */
+    private fun liveRequest(request: TogetherRequest): TogetherRequest? {
+        val list = _state.value.requests
+        if (request.requestId.isNotBlank()) {
+            list.firstOrNull {
+                request.requestId in it.allRequestIds
+            }?.let { return it }
+        }
+        return list.firstOrNull {
+            it.nickname == request.nickname && it.kind == request.kind &&
+                it.trackKey == request.trackKey && it.atMs == request.atMs
+        }
+    }
+
+    /**
+     * 新申请进审批队列：同人同歌合并（reqId 记入 mergedRequestIds，
+     * 结果逐个通知；同一 reqId 重复到达直接忽略，防 outbox 重放）。
+     * 队列上限 20 条，挤掉最旧的时返回被挤掉的申请，调用方给它
+     * 发「申请太多被挤掉、可重新申请」的真实结果，不让客人干等。
+     */
+    private fun mergeOrAddRequest(
+        cur: State, req: TogetherRequest,
+    ): Pair<State, List<TogetherRequest>> {
+        if (req.requestId.isNotBlank()) {
+            // 同一 reqId 重复到达（outbox 补发/重连重放）直接忽略，
+            // 哪怕原申请已被批准/拒绝移出队列，也不重新进审批
+            if (!seenRequestIds.add(req.requestId)) {
+                return cur to emptyList()
+            }
+            if (seenRequestIds.size > 300) seenRequestIds.clear()
+        }
+        val dupIdx = cur.requests.indexOfFirst {
+            it.nickname == req.nickname && it.kind == req.kind &&
+                it.trackKey.isNotBlank() && it.trackKey == req.trackKey
+        }
+        if (dupIdx >= 0) {
+            val old = cur.requests[dupIdx]
+            val merged = old.copy(
+                // 点歌位置按最新一次申请的解析结果更新（队列可能已变）
+                trackIndex = if (req.kind == "track") req.trackIndex
+                    else old.trackIndex,
+                queueVersion = maxOf(old.queueVersion, req.queueVersion),
+                mergedRequestIds = (old.mergedRequestIds + req.requestId)
+                    .filter { it.isNotBlank() && it != old.requestId }
+                    .distinct().take(10),
+            )
+            return cur.copy(
+                requests = cur.requests.toMutableList()
+                    .also { it[dupIdx] = merged },
+                status = if (cur.silent) cur.status
+                    else "${req.nickname} 又申请了一次《${req.trackName}》，已合并",
+            ) to emptyList()
+        }
+        val next = cur.requests + req
+        val evicted = if (next.size > 20) next.dropLast(20) else emptyList()
+        return cur.copy(
+            requests = next.takeLast(20),
+            status = if (cur.silent) cur.status else if (req.isAdd) {
+                "${req.nickname} 申请加歌《${req.trackName}》"
+            } else "${req.nickname} 点歌《${req.trackName}》",
+        ) to evicted
+    }
+
     private fun handleRoomEvent(event: String, payload: org.json.JSONObject) {
         val cur = _state.value
         if (cur.room == null) return
         when (event) {
             "chat", "emoji" -> {
+                // 聊天/点歌无身份签名（客人无密钥），只做长度上限防刷屏撑爆状态
+                val msgId = payload.optString("msgId").take(64)
+                // outbox 补发可能与首发重复到达，按 msgId 去重
+                if (msgId.isNotBlank() && !seenChatIds.add(msgId)) return
+                if (seenChatIds.size > 300) seenChatIds.clear()
                 val msg = TogetherChatMsg(
-                    nickname = payload.optString("nickname").ifBlank { "成员" },
-                    text = payload.optString("text"),
+                    nickname = payload.optString("nickname")
+                        .ifBlank { "成员" }.take(32),
+                    text = payload.optString("text").take(500),
                     atMs = payload.optLong("at", System.currentTimeMillis()),
+                    id = msgId,
                 )
                 if (msg.text.isBlank()) return
-                _state.value = cur.copy(chat = (cur.chat + msg).takeLast(100))
+                _state.value = bumpUnread(
+                    cur.copy(chat = (cur.chat + msg).takeLast(100)))
+            }
+            "host_left" -> {
+                // 房主离开：必须房主私钥签名（pin 公钥验签+时效窗），
+                // 知道口令的人伪造/重放不了。收到后进明确结束态：
+                // 停漂移校正、名单标房主已离开、当前队列可继续本地听。
+                if (cur.isHost || cur.hostLeft) return
+                val room = cur.room ?: return
+                val at = payload.optLong("at", 0)
+                val sig = payload.optString("sig")
+                if (!TogetherHostAuth.verifyHostEvent(
+                        room.roomId, "host_left", at, sig)
+                ) return
+                job?.cancel(); job = null
+                val sys = TogetherChatMsg(
+                    "系统", "房主已离开，房间结束。可以继续听当前队列，或退出房间。",
+                    System.currentTimeMillis())
+                _state.value = bumpUnread(cur.copy(
+                    hostLeft = true,
+                    hostOffline = false,
+                    members = cur.members.map {
+                        if (it.role == SceneTogetherRole.HOST) {
+                            it.copy(origin = "已离开")
+                        } else it
+                    },
+                    chat = (cur.chat + sys).takeLast(100),
+                    status = if (cur.silent) cur.status
+                        else "房主已离开，房间结束（当前队列可继续本地播放）",
+                ))
             }
             "request_track" -> {
                 if (!cur.isHost) return
+                val room = cur.room ?: return
+                val nickname = payload.optString("nickname")
+                    .ifBlank { "成员" }.take(32)
+                val hintIndex = payload.optInt("index", -1)
+                val name = payload.optString("name").take(120)
+                val reqId = payload.optString("reqId").take(64)
+                if (reqId.isNotBlank() && reqId in seenRequestIds) return
+                // 新版带 trackKey+queueVersion；旧版只有 index+name。
+                val trackKey = payload.optString("trackKey").take(160)
+                val queueVersion = payload.optInt("queueVersion", 0)
+                    .coerceAtLeast(0)
+                val queue = hostQueueTracks(room)
+                // 按 key 校验：队列增删重排后下标会漂，key 不会。
+                // 旧版无 key 时只认「下标处歌名与申请一致」，对不上
+                // 说明队列已变、无法确认点的是哪首，宁可回绝也不错播。
+                val resolvedIndex: Int
+                val resolvedTrack: Track?
+                if (trackKey.isNotBlank()) {
+                    // 只认房主当前真实队列：快照滞后时歌可能已被房主
+                    // 删掉，拿旧快照兜底会把删掉的歌又播回来
+                    resolvedIndex = resolveTrackIndex(queue, trackKey, hintIndex)
+                    resolvedTrack = queue.getOrNull(resolvedIndex)
+                } else {
+                    val atHint = queue.getOrNull(hintIndex)
+                    if (atHint != null && name.isNotBlank() &&
+                        atHint.name == name
+                    ) {
+                        resolvedTrack = atHint
+                        resolvedIndex = resolveTrackIndex(
+                            queue, atHint.key, hintIndex)
+                    } else {
+                        resolvedTrack = null
+                        resolvedIndex = -1
+                    }
+                }
+                if (resolvedTrack == null) {
+                    // 点的歌已不在队列（或旧版下标已对不上）：立刻回
+                    // 真实结果，客人保留申请可重申请；不进审批队列
+                    // 让房主批一条注定播错/播不了的申请。无 reqId 的
+                    // 极旧版客人收不到回执，只能丢弃。
+                    if (reqId.isNotBlank()) {
+                        seenRequestIds.add(reqId)
+                        if (seenRequestIds.size > 300) seenRequestIds.clear()
+                        broadcastRequestResult(
+                            TogetherRequest(
+                                nickname = nickname,
+                                trackIndex = hintIndex,
+                                trackName = name.ifBlank { "这首歌" },
+                                atMs = System.currentTimeMillis(),
+                                requestId = reqId,
+                                trackKey = trackKey,
+                                queueVersion = queueVersion,
+                            ),
+                            approved = false, reason = "track_gone",
+                        )
+                    }
+                    if (!cur.silent) {
+                        _state.value = cur.copy(
+                            status = "$nickname 点的《${name.ifBlank { "歌曲" }}》" +
+                                "已不在队列里，已通知对方重新申请",
+                        )
+                    }
+                    return
+                }
                 val req = TogetherRequest(
-                    nickname = payload.optString("nickname").ifBlank { "成员" },
-                    trackIndex = payload.optInt("index", -1),
-                    trackName = payload.optString("name"),
+                    nickname = nickname,
+                    trackIndex = resolvedIndex,
+                    trackName = resolvedTrack.name,
                     atMs = System.currentTimeMillis(),
+                    track = resolvedTrack,
+                    requestId = reqId,
+                    trackKey = resolvedTrack.key,
+                    queueVersion = queueVersion,
                 )
-                _state.value = cur.copy(
-                    requests = (cur.requests + req).takeLast(20),
-                    status = if (cur.silent) cur.status
-                        else "${req.nickname} 点歌《${req.trackName}》",
+                val (next, evicted) = mergeOrAddRequest(cur, req)
+                _state.value = next
+                evicted.forEach {
+                    broadcastRequestResult(
+                        it, approved = false, reason = "request_expired")
+                }
+            }
+            "request_add" -> {
+                // 客人搜歌加歌申请：曲目字段逐项校验+截断，本地歌/空 id 直接丢弃；
+                // 同一人对同一首歌的重复申请合并为一条（结果逐个 reqId 通知）
+                if (!cur.isHost) return
+                val trackObj = payload.optJSONObject("track") ?: return
+                val raw = try { Track.fromJson(trackObj) } catch (e: Exception) { return }
+                if (raw.id.isBlank() || raw.name.isBlank() || raw.source == "local") return
+                val track = raw.copy(
+                    id = raw.id.take(128),
+                    name = raw.name.take(120),
+                    artists = raw.artists.take(8).map { it.take(64) },
+                    album = raw.album.take(120),
+                    source = raw.source.take(32),
+                    picId = raw.picId.take(128),
+                    urlId = raw.urlId.take(128),
+                    lyricId = raw.lyricId.take(128),
+                    coverUrl = raw.coverUrl
+                        .takeIf { it.startsWith("http") }?.take(1024) ?: "",
+                    // extra 是音源解析要透传的平台私有字段，保留；
+                    // 超长说明数据异常，整段丢弃而不是截断成坏 JSON
+                    extra = raw.extra.takeIf { it.length <= 8192 } ?: "",
+                    localUri = "",
+                    durationMs = raw.durationMs.coerceIn(0, 86_400_000L),
                 )
+                val req = TogetherRequest(
+                    nickname = payload.optString("nickname")
+                        .ifBlank { "成员" }.take(32),
+                    trackIndex = -1,
+                    trackName = track.name,
+                    atMs = System.currentTimeMillis(),
+                    kind = "add",
+                    track = track,
+                    requestId = payload.optString("reqId").take(64),
+                    trackKey = track.key,
+                    queueVersion = payload.optInt("queueVersion", 0)
+                        .coerceAtLeast(0),
+                )
+                val (next, evicted) = mergeOrAddRequest(cur, req)
+                _state.value = next
+                evicted.forEach {
+                    broadcastRequestResult(
+                        it, approved = false, reason = "request_expired")
+                }
+            }
+            "request_result" -> {
+                // 房主审批结果：只认自己发出的申请（reqId 匹配），
+                // 昵称撞名也不会误报；旧版客人忽略此事件（兼容）
+                val reqId = payload.optString("reqId")
+                if (reqId.isBlank() || reqId !in myRequestIds) return
+                myRequestIds.remove(reqId)
+                val approved = payload.optBoolean("approved", false)
+                val name = payload.optString("name").take(120)
+                val kind = payload.optString("kind")
+                // reason 是新字段：旧版房主不带，按 approved+kind 兜底文案；
+                // 未知 reason 不编造细节，回落通用说法。
+                val text = when (payload.optString("reason")) {
+                    "approved_track" -> "房主已通过点歌，正在播放《$name》"
+                    "approved_add" -> "房主已通过《$name》，已加入队列"
+                    "approved_add_hidden" ->
+                        "房主已通过《$name》并加入队列，但房间队列较长，" +
+                            "你这边暂时可能看不到"
+                    "already_in_queue" -> "《$name》已经在队列里了，不用重复加"
+                    "track_gone" ->
+                        "《$name》已经不在房间队列里了，这次没播成，" +
+                            "可以重新申请"
+                    "request_expired" ->
+                        "申请《$name》时待审批的太多了，这条被挤掉了，" +
+                            "可以重新申请"
+                    "add_failed" -> "《$name》没能加入队列，可以重新申请"
+                    "rejected" -> "房主未通过《$name》，可以重新申请"
+                    else -> if (approved) {
+                        if (kind == "add") "房主已通过《$name》，已加入队列"
+                        else "房主已通过点歌，正在播放《$name》"
+                    } else "房主未通过《$name》，可以重新申请"
+                }
+                val sys = TogetherChatMsg(
+                    "系统", text, System.currentTimeMillis(), mine = false)
+                _state.value = bumpUnread(cur.copy(
+                    chat = (cur.chat + sys).takeLast(100),
+                    // 被拒保留申请记录供一键重申请；通过则清掉
+                    myRequests = if (approved) {
+                        cur.myRequests.filter { it.requestId != reqId }
+                    } else {
+                        cur.myRequests.map {
+                            if (it.requestId == reqId) {
+                                it.copy(status = "rejected")
+                            } else it
+                        }
+                    },
+                    status = if (cur.silent) cur.status else text,
+                ))
             }
         }
     }
 
-    /** 发送聊天/表情（实时广播 + 本地入列）。 */
+    /**
+     * 发送聊天/表情：已连接才算发出；断线进 outbox 并在气泡上标
+     * 「未送达·重连后自动补发」，绝不假发送成功。
+     */
     fun sendChat(text: String) {
         val cur = _state.value
         val t = text.trim()
         if (t.isBlank() || cur.room == null) return
-        val msg = TogetherChatMsg(cur.myNickname, t, System.currentTimeMillis(), mine = true)
-        _state.value = cur.copy(chat = (cur.chat + msg).takeLast(100))
-        TogetherRealtime.broadcastEvent(
+        val msgId = "m${System.currentTimeMillis()}-${(1000..9999).random()}"
+        seenChatIds.add(msgId)
+        val sent = broadcastOrQueue(
             if (t.length <= 4 && t.any { it.code > 0x2000 }) "emoji" else "chat",
             org.json.JSONObject().apply {
                 put("nickname", cur.myNickname); put("text", t)
-                put("at", msg.atMs)
+                put("at", System.currentTimeMillis()); put("msgId", msgId)
             },
+            chatId = msgId,
         )
-    }
-
-    /** 成员申请切到队列某首（房主收到申请后一键播放）。 */
-    fun requestTrack(index: Int) {
-        val cur = _state.value
-        val track = cur.room?.tracks?.getOrNull(index) ?: return
-        if (cur.isHost) return
-        TogetherRealtime.broadcastEvent(
-            "request_track",
-            org.json.JSONObject().apply {
-                put("nickname", cur.myNickname); put("index", index)
-                put("name", track.name)
-            },
+        val msg = TogetherChatMsg(
+            cur.myNickname, t, System.currentTimeMillis(), mine = true,
+            id = msgId,
+            delivery = if (sent) TogetherDelivery.SENT
+                else TogetherDelivery.PENDING,
         )
         _state.value = cur.copy(
-            status = if (cur.silent) cur.status else "已向房主点歌《${track.name}》")
+            chat = (cur.chat + msg).takeLast(100),
+            status = if (sent || cur.silent) cur.status
+                else "当前断线，消息未送达，重连后自动补发",
+        )
     }
 
-    /** 房主批准点歌：切到该曲并实时广播新状态。 */
-    fun approveRequest(player: PlayerController, request: TogetherRequest) {
+    private fun newRequestId(): String =
+        "${System.currentTimeMillis()}-${(1000..9999).random()}"
+
+    /**
+     * 成员点歌：申请切到队列里的某首。带 trackKey + queueVersion
+     * （申请时看到的 syncSeq），同时保留 index + name 兼容旧版房主
+     * （旧版忽略多余字段、按下标播；新版房主按 key 校验不错播）。
+     * 同一首歌已有待审批/未送达申请时不重复发，如实回「已申请过」；
+     * 之前被拒的同歌申请会被这次新申请替换（即重申请）。
+     */
+    fun requestTrack(index: Int): TogetherActionResult {
         val cur = _state.value
-        val room = cur.room ?: return
-        if (!cur.isHost) return
-        if (request.trackIndex in room.tracks.indices) {
-            player.playQueue(room.tracks, request.trackIndex)
+        val room = cur.room
+            ?: return TogetherActionResult(false, "不在房间里，没法点歌")
+        if (cur.isHost) {
+            return TogetherActionResult(false, "你是房主，直接点队列就能切歌")
         }
-        _state.value = cur.copy(requests = cur.requests - request)
+        if (cur.hostLeft) {
+            return TogetherActionResult(false, "房主已离开，房间结束了")
+        }
+        val track = room.tracks.getOrNull(index)
+            ?: return TogetherActionResult(
+                false, "队列已经变了，这首歌不在当前队列里")
+        val existing = cur.myRequests.firstOrNull {
+            it.kind == "track" && it.trackKey == track.key &&
+                it.status in listOf("pending", "undelivered")
+        }
+        if (existing != null) {
+            val msg = if (existing.status == "undelivered") {
+                "《${track.name}》的点歌还没送达，重连后会自动补发"
+            } else "已经向房主点过《${track.name}》了，等房主处理"
+            if (!cur.silent) _state.value = cur.copy(status = msg)
+            return TogetherActionResult(true, msg)
+        }
+        val reqId = newRequestId()
+        myRequestIds.add(reqId)
+        val sent = broadcastOrQueue(
+            "request_track",
+            org.json.JSONObject().apply {
+                put("v", 2); put("reqId", reqId)
+                put("nickname", cur.myNickname); put("index", index)
+                put("name", track.name)
+                put("trackKey", track.key)
+                put("queueVersion", room.syncSeq)
+            },
+            requestId = reqId,
+        )
+        val nextMine = (cur.myRequests.filter {
+            !(it.kind == "track" && it.trackKey == track.key)
+        } + MyTogetherRequest(
+            requestId = reqId, kind = "track", trackIndex = index,
+            track = track, trackName = track.name,
+            status = if (sent) "pending" else "undelivered",
+            trackKey = track.key, queueVersion = room.syncSeq,
+        )).takeLast(20)
+        myRequestIds.retainAll(nextMine.map { it.requestId }.toSet())
+        val msg = if (sent) "已向房主点歌《${track.name}》"
+            else "当前断线，点歌未送达，重连后自动补发"
+        _state.value = cur.copy(
+            myRequests = nextMine,
+            status = if (cur.silent) cur.status else msg,
+        )
+        // ok=申请已受理（已发出或已进断线补发队列），message 区分两者
+        return TogetherActionResult(true, msg)
+    }
+
+    /**
+     * 客人搜歌申请加歌：把曲目发给房主审批，通过后入队。
+     * 房主是旧版时不认识 request_add、不会有回音，文案如实说是「已申请」。
+     * 本地歌没有可分享的音源信息，直接拒绝。返回是否已发出
+     * （已有同歌待审批申请时不重复发，返回 true 表示申请确实在路上）。
+     * extra 保留透传（音源解析要用），只清本机 localUri。
+     */
+    fun requestAddTrack(track: Track): Boolean {
+        val cur = _state.value
+        val room = cur.room ?: return false
+        if (cur.isHost || cur.hostLeft) return false
+        if (track.source == "local" || track.id.isBlank()) return false
+        val existing = cur.myRequests.firstOrNull {
+            it.kind == "add" && it.trackKey == track.key &&
+                it.status in listOf("pending", "undelivered")
+        }
+        if (existing != null) {
+            if (!cur.silent) {
+                _state.value = cur.copy(
+                    status = if (existing.status == "undelivered") {
+                        "《${track.name}》的申请还没送达，重连后会自动补发"
+                    } else "已经申请过《${track.name}》了，等房主通过",
+                )
+            }
+            return true
+        }
+        val reqId = newRequestId()
+        myRequestIds.add(reqId)
+        val sent = broadcastOrQueue(
+            "request_add",
+            org.json.JSONObject().apply {
+                put("v", 2); put("reqId", reqId)
+                put("nickname", cur.myNickname)
+                put("at", System.currentTimeMillis())
+                put("trackKey", track.key)
+                put("queueVersion", room.syncSeq)
+                put("track", track.copy(localUri = "").toJson())
+            },
+            requestId = reqId,
+        )
+        val nextMine = (cur.myRequests.filter {
+            !(it.kind == "add" && it.trackKey == track.key)
+        } + MyTogetherRequest(
+            requestId = reqId, kind = "add", track = track,
+            trackName = track.name,
+            status = if (sent) "pending" else "undelivered",
+            trackKey = track.key, queueVersion = room.syncSeq,
+        )).takeLast(20)
+        myRequestIds.retainAll(nextMine.map { it.requestId }.toSet())
+        _state.value = cur.copy(
+            myRequests = nextMine,
+            status = if (cur.silent) cur.status else if (sent) {
+                "已向房主申请加歌《${track.name}》，等房主通过"
+            } else "当前断线，申请未送达，重连后自动补发",
+        )
+        return true
+    }
+
+    /**
+     * 被拒的申请一键重申请（新 reqId，旧记录在新申请发出后替换）。
+     * 点歌按 trackKey 在当前房间队列里重新定位——队列变过也不
+     * 会点到旧下标上的另一首歌；歌已不在队列时保留被拒记录
+     * 并返回 false，不假装重申请成功。
+     */
+    fun reapplyRequest(requestId: String): Boolean {
+        val cur = _state.value
+        val req = cur.myRequests
+            .firstOrNull { it.requestId == requestId } ?: return false
+        if (req.status == "pending") return false
+        return when {
+            req.kind == "add" && req.track != null ->
+                requestAddTrack(req.track)
+            req.kind == "track" -> {
+                val key = req.trackKey.ifBlank { req.track?.key ?: "" }
+                val idx = cur.room?.tracks
+                    ?.let { resolveTrackIndex(it, key, req.trackIndex) }
+                    ?: -1
+                if (idx < 0) {
+                    if (!cur.silent) {
+                        _state.value = cur.copy(
+                            status = "《${req.trackName}》已不在房间队列里，" +
+                                "暂时没法重新点歌",
+                        )
+                    }
+                    false
+                } else {
+                    requestTrack(idx).ok
+                }
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * 房主把审批结果回给申请人：合并过的申请逐个 reqId 通知，
+     * reason 写明真实原因（旧版客人忽略多余字段，只看 approved）。
+     * 回执走 outbox，房主断线时客人不会永远等不到结果。
+     */
+    private fun broadcastRequestResult(
+        request: TogetherRequest, approved: Boolean, reason: String,
+    ) {
+        for (reqId in request.allRequestIds) {
+            broadcastOrQueue(
+                "request_result",
+                org.json.JSONObject().apply {
+                    put("v", 2); put("reqId", reqId)
+                    put("nickname", request.nickname)
+                    put("name", request.trackName)
+                    put("kind", request.kind)
+                    put("approved", approved)
+                    put("reason", reason)
+                },
+            )
+        }
+    }
+
+    /**
+     * 房主批准申请，返回真实结果（页面据此提示，不假成功）：
+     * - 点歌（track）：按 trackKey 在当前真实队列里定位再切歌，
+     *   队列变过也播对的那首；歌已不在队列则不播放、回
+     *   track_gone，客人保留申请可重申请；
+     * - 加歌（add）：入队后校验确实在队列里才报通过；已在队列
+     *   报 already_in_queue；入队失败回 add_failed 可重申请。
+     * 申请已被处理过（重复点批准）直接报已处理，不重复播放/入队。
+     */
+    fun approveRequest(
+        player: PlayerController, request: TogetherRequest,
+    ): TogetherActionResult {
+        val cur = _state.value
+        val room = cur.room
+            ?: return TogetherActionResult(false, "不在房间里")
+        if (!cur.isHost) {
+            return TogetherActionResult(false, "只有房主能审批申请")
+        }
+        val live = liveRequest(request)
+            ?: return TogetherActionResult(
+                false, "这条申请已经处理过了")
+        if (live.isAdd) {
+            val track = live.track!!
+            // 只认播放器真实队列：快照里有但房主已删掉的歌不算已在队列
+            val already = player.state.value.queue
+                .any { it.key == track.key }
+            if (!already) player.enqueue(listOf(track))
+            val inQueueNow = player.state.value.queue
+                .any { it.key == track.key }
+            _state.value = cur.copy(
+                requests = cur.requests - live,
+                status = if (cur.silent) cur.status else when {
+                    already -> "《${track.name}》已在队列里"
+                    inQueueNow ->
+                        "已通过 ${live.nickname} 的加歌《${track.name}》"
+                    else -> "《${track.name}》没能加入队列"
+                },
+            )
+            if (!already && !inQueueNow) {
+                broadcastRequestResult(
+                    live, approved = false, reason = "add_failed")
+                return TogetherActionResult(
+                    false, "《${track.name}》没能加入队列，已通知申请人")
+            }
+            // 房间快照最多带 50 首可分享曲目：新歌排在 50 名外时
+            // 成员端暂时看不到，结果里如实说明，不假装全员可见
+            val shareableIndex = player.state.value.queue
+                .filter { it.source != "local" && it.localUri.isBlank() }
+                .indexOfFirst { it.key == track.key }
+            val hidden = !already &&
+                shareableIndex >= SceneTogetherLink.MAX_TRACKS
+            broadcastRequestResult(
+                live, approved = true,
+                reason = when {
+                    already -> "already_in_queue"
+                    hidden -> "approved_add_hidden"
+                    else -> "approved_add"
+                },
+            )
+            scope.launch {
+                delay(300)
+                val synced = hostSync(player)
+                if (synced != null &&
+                    synced.tracks.none { it.key == track.key } &&
+                    !_state.value.silent
+                ) {
+                    _state.value = _state.value.copy(
+                        status = "《${track.name}》已入本机队列，但房间队列已满 " +
+                            "${SceneTogetherLink.MAX_TRACKS} 首，成员端暂时看不到")
+                }
+            }
+            return TogetherActionResult(
+                true,
+                when {
+                    already -> "《${track.name}》已经在队列里了"
+                    hidden -> "已通过，《${track.name}》已入队" +
+                        "（队列较长，成员端暂时可能看不到）"
+                    else -> "已通过，《${track.name}》已入队"
+                },
+            )
+        }
+        // 点歌：在播放器真实队列里按 key 定位（快照最多 50 首且
+        // 可能滞后，拿它兜底会复活房主已删的歌）；仅当播放器
+        // 队列为空时才用房间快照整队恢复。找不到 = 歌已不在队列
+        val playerQueue = player.state.value.queue
+        var targetQueue = playerQueue
+        var targetIndex = resolveTrackIndex(
+            playerQueue, live.trackKey, live.trackIndex)
+        if (targetIndex < 0 && playerQueue.isEmpty()) {
+            targetQueue = room.tracks
+            targetIndex = resolveTrackIndex(
+                room.tracks, live.trackKey, live.trackIndex)
+        }
+        if (targetIndex < 0) {
+            _state.value = cur.copy(
+                requests = cur.requests - live,
+                status = if (cur.silent) cur.status
+                    else "《${live.trackName}》已不在队列里，没有播放",
+            )
+            broadcastRequestResult(
+                live, approved = false, reason = "track_gone")
+            return TogetherActionResult(
+                false,
+                "队列里已经没有《${live.trackName}》了，没有播放，" +
+                    "已通知申请人重新申请",
+            )
+        }
+        val target = targetQueue[targetIndex]
+        player.playQueue(targetQueue, targetIndex)
+        // playQueue 同步落定当前曲目；校验播的确实是申请的那首
+        if (player.state.value.current?.key != target.key) {
+            _state.value = cur.copy(requests = cur.requests - live)
+            broadcastRequestResult(
+                live, approved = false, reason = "track_gone")
+            return TogetherActionResult(
+                false, "没能切到《${target.name}》，已通知申请人重新申请")
+        }
+        _state.value = cur.copy(
+            requests = cur.requests - live,
+            status = if (cur.silent) cur.status
+                else "已切到 ${live.nickname} 点的《${target.name}》",
+        )
+        broadcastRequestResult(
+            live, approved = true, reason = "approved_track")
         scope.launch {
             delay(600)
             hostSync(player)
         }
+        return TogetherActionResult(true, "已切到《${target.name}》")
     }
 
-    fun dismissRequest(request: TogetherRequest) {
-        _state.value = _state.value.copy(requests = _state.value.requests - request)
+    /**
+     * 房主拒绝申请：只对仍在审批队列里的申请发拒绝回执，
+     * 客人保留申请记录可一键重申请。已处理过的如实返回。
+     */
+    fun dismissRequest(request: TogetherRequest): TogetherActionResult {
+        val cur = _state.value
+        if (!cur.isHost) {
+            return TogetherActionResult(false, "只有房主能审批申请")
+        }
+        val live = liveRequest(request)
+            ?: return TogetherActionResult(false, "这条申请已经处理过了")
+        _state.value = cur.copy(
+            requests = cur.requests - live,
+            status = if (cur.silent) cur.status
+                else "已拒绝 ${live.nickname} 的《${live.trackName}》",
+        )
+        broadcastRequestResult(live, approved = false, reason = "rejected")
+        return TogetherActionResult(
+            true, "已拒绝《${live.trackName}》，对方可以重新申请")
     }
 
     /** 本地登记一位成员（无服务器，只能手动记；重复昵称不重复加）。 */
@@ -921,11 +2382,41 @@ object SceneTogetherSession {
         _state.value = _state.value.copy(silent = silent)
     }
 
-    /** 退出房间：停校正、清成员；当前播放不受影响。 */
+    /**
+     * 退出房间：房主先广播签名 host_left 让客人进明确结束态
+     * （不是默默消失、客人还对着旧锚点校正），再停通道清状态；
+     * 当前播放不受影响。断线时广播发不出去，客人靠实时名单
+     * 房主消失判掉线、KV 快照过期后自然结束，如实不假装已通知。
+     */
     fun leave() {
+        val cur = _state.value
+        if (cur.isHost && cur.room != null) {
+            val at = System.currentTimeMillis()
+            val sig = TogetherHostAuth.signHostEvent(
+                cur.room.roomId, "host_left", at)
+            if (sig.isNotBlank()) {
+                TogetherRealtime.broadcastEvent(
+                    "host_left",
+                    org.json.JSONObject().apply {
+                        put("v", 2); put("at", at); put("sig", sig)
+                        put("nickname", cur.myNickname)
+                    },
+                )
+            }
+        }
         job?.cancel(); job = null
         hostWatchJob?.cancel(); hostWatchJob = null
+        rtCollectJob?.cancel(); rtCollectJob = null
+        // 公开房退出：停心跳并删大厅行（删不掉靠 90 秒过期清理，不阻塞退出）
+        stopLobbyHeartbeat(remove = true)
+        synchronized(outbox) { outbox.clear() }
+        seenChatIds.clear()
+        seenRequestIds.clear()
+        seenHostOnline = false
         TogetherRealtime.stop()
+        TogetherHostAuth.clear()
+        myRequestIds.clear()
+        lastDeepLinkHandled = ""
         _state.value = State(silent = _state.value.silent)
     }
 
