@@ -15,14 +15,13 @@ import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.SceneTogetherSession
 import com.xthlove.flymemusic.data.birthdaySet
 import com.xthlove.flymemusic.data.carModeLastOn
@@ -53,6 +52,8 @@ data object BatchBQuietTogether : Screen
 /** 第四批 B 统一入口页：五项各一行，状态文案读真实设置/会话。 */
 @Composable
 fun BatchBHubPage(vm: AppViewModel) {
+    val content = rememberContentStore()
+    var showFeatureSearch by remember { mutableStateOf(false) }
     val c = LocalFlyme.current
     val settingsVer by vm.store.settingsVersion.collectAsState()
     val together by SceneTogetherSession.state.collectAsState()
@@ -63,13 +64,13 @@ fun BatchBHubPage(vm: AppViewModel) {
     }
     val birthdayHint = androidx.compose.runtime.remember(settingsVer) {
         when {
-            !vm.store.birthdaySet -> "设置生日，生日当天有祝福和专属歌单"
-            vm.store.isBirthdayToday() -> "今天就是你的生日，祝福和歌单已备好"
-            else -> "距生日还有 ${vm.store.daysUntilBirthday()} 天，可先预览歌单"
+            !vm.store.birthdaySet -> "设置生日，当天送祝福和专属歌单"
+            vm.store.isBirthdayToday() -> "今天生日，祝福和专属歌单已备好"
+            else -> "生日专属歌单 · 距生日 ${vm.store.daysUntilBirthday()} 天"
         }
     }
     val carHint = androidx.compose.runtime.remember(settingsVer) {
-        if (vm.store.carModeLastOn) "大字大按钮，上次开过，点开继续"
+        if (vm.store.carModeLastOn) "大字大按钮少看屏幕 · 上次开过"
         else "大字大按钮，驾驶时少看屏幕"
     }
 
@@ -80,40 +81,44 @@ fun BatchBHubPage(vm: AppViewModel) {
         item {
             SubPageHeader(vm, "听歌小玩法")
             Text(
-                "黑胶做旧、歌词对照学习、生日歌单、车载大字和静默共听，" +
-                    "都用你的真实歌曲与歌词数据。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                "给声音做旧、学歌词，或换到车载与共听场景。",
+                style = FlymeType.caption, color = c.ink2,
             )
+            Spacer(Modifier.height(12.dp))
+            FeatureSearchBar { showFeatureSearch = true }
+            if (showFeatureSearch) {
+                FeatureSearchSheet(vm) { showFeatureSearch = false }
+            }
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
+                HubGroupLabel("音效与学习", first = true)
                 EntryRow(
                     Icons.Outlined.Album, "黑胶复古",
-                    if (vinylOn) "已开启 · 噼啪噪声与高频滚降叠加中"
-                    else "给老歌加盘面噼啪声和高频滚降",
-                ) { vm.navigate(BatchBVinyl) }
+                    if (vinylOn) "给歌曲加黑胶噼啪声 · 已开启"
+                    else "给老歌加黑胶噼啪声和高频滚降",
+                ) { content.recordFeatureUse("vinyl"); vm.navigate(BatchBVinyl) }
                 EntryRow(
                     Icons.Outlined.Translate, "歌词对照学习",
-                    if (vocabCount > 0) "逐行原文/翻译对照 · 生词本 $vocabCount 个"
-                    else "逐行原文/翻译对照，点行跟读，收藏生词",
-                ) { vm.navigate(BatchBLyricStudy) }
+                    if (vocabCount > 0) "逐行对照跟读学生词 · 生词本 $vocabCount 个"
+                    else "逐行原文翻译对照，点行跟读收藏生词",
+                ) { content.recordFeatureUse("lyric-study"); vm.navigate(BatchBLyricStudy) }
+                HubGroupLabel("日子与场景")
                 EntryRow(
                     Icons.Outlined.Cake, "生日歌单", birthdayHint,
-                ) { vm.navigate(BatchBBirthday) }
+                ) { content.recordFeatureUse("birthday"); vm.navigate(BatchBBirthday) }
                 EntryRow(
                     Icons.Outlined.DirectionsCar, "车载大字", carHint,
-                ) { vm.navigate(BatchBCarMode) }
+                ) { content.recordFeatureUse("car-mode"); vm.navigate(BatchBCarMode) }
                 EntryRow(
                     Icons.Outlined.Groups, "静默共听",
-                    if (together.room != null) "一起听同步中 · 点开看房间状态"
-                    else "一起听的安静状态页，不聊天不打扰",
-                ) { vm.navigate(BatchBQuietTogether) }
+                    if (together.room != null) "安静看一起听同步状态 · 同步中"
+                    else "安静看一起听状态，不聊天不打扰",
+                ) { content.recordFeatureUse("quiet-together"); vm.navigate(BatchBQuietTogether) }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "说明：静默共听没有服务器，展示的是链接房间的同步状态，" +
-                    "不显示假在线人数；歌词没有翻译数据时会明说。" +
-                    "各页内都有如实标注。",
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                "静默共听只展示一起听的同步状态；歌词无翻译数据时会明说。",
+                style = FlymeType.micro, color = c.ink3,
             )
         }
     }
@@ -123,14 +128,14 @@ fun BatchBHubPage(vm: AppViewModel) {
 @Composable
 internal fun BatchBNote(text: String) {
     val c = LocalFlyme.current
-    Text(text, fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3)
+    Text(text, style = FlymeType.micro, color = c.ink3)
 }
 
 @Composable
 internal fun BatchBCardTitle(text: String) {
     val c = LocalFlyme.current
     Text(
-        text, fontSize = 16.sp, lineHeight = 20.sp,
+        text, style = FlymeType.cardTitle,
         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
         color = c.ink,
     )
@@ -146,21 +151,22 @@ internal fun BatchBSwitchRow(
 ) {
     val c = LocalFlyme.current
     androidx.compose.foundation.layout.Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                title, fontSize = 16.sp, lineHeight = 20.sp,
+                title, style = FlymeType.cardTitle,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 color = c.ink,
             )
             if (hint.isNotBlank()) {
-                Text(hint, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                Text(hint, style = FlymeType.caption, color = c.ink2)
             }
         }
         androidx.compose.material3.Switch(
             checked = checked,
+            modifier = Modifier.a11ySwitch(title, checked),
             onCheckedChange = onCheckedChange,
             colors = androidx.compose.material3.SwitchDefaults.colors(
                 checkedTrackColor = c.ink,
@@ -170,9 +176,6 @@ internal fun BatchBSwitchRow(
                     androidx.compose.ui.graphics.Color.White
                 },
             ),
-            modifier = Modifier.semantics {
-                contentDescription = "$title 开关"
-            },
         )
     }
 }

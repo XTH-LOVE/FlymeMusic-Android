@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -152,7 +151,7 @@ fun CoverWallPage(vm: AppViewModel) {
             SubPageHeader(vm, "封面拼图墙")
             Text(
                 "把收藏的封面拼成一张壁纸，保存或分享出去。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             SegmentedControl(listOf("我的收藏", "最近播放"), sourceIdx) {
@@ -174,7 +173,7 @@ fun CoverWallPage(vm: AppViewModel) {
                 ) {
                     Text(
                         "已选 ${selected.size} / ${pool.size} 首",
-                        fontSize = 15.sp, lineHeight = 19.sp,
+                        style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
@@ -189,7 +188,7 @@ fun CoverWallPage(vm: AppViewModel) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "点封面增减选择；拼图按这里的顺序排，最多拼 60 张。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                 )
                 Spacer(Modifier.height(12.dp))
             }
@@ -208,7 +207,7 @@ fun CoverWallPage(vm: AppViewModel) {
                         val on = track.key in selectedKeys
                         Box(
                             Modifier.weight(1f).aspectRatio(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusTile))
                                 .flymeClickable(
                                     "《${track.name}》，${track.artistText}，" +
                                         if (on) "已选，点按取消" else "未选，点按选中",
@@ -222,9 +221,10 @@ fun CoverWallPage(vm: AppViewModel) {
                                 },
                         ) {
                             val coverUrl = vm.coverOf(track)
-                            if (coverUrl.isNotBlank()) {
+                            val cellRequest = rememberSizedImageRequest(coverUrl, 360)
+                            if (cellRequest != null) {
                                 AsyncImage(
-                                    coverUrl, null, Modifier.fillMaxSize(),
+                                    cellRequest, null, Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop,
                                 )
                             } else {
@@ -234,7 +234,7 @@ fun CoverWallPage(vm: AppViewModel) {
                                 ) {
                                     Text(
                                         track.name.take(1).ifBlank { "♪" },
-                                        fontSize = 22.sp, lineHeight = 28.sp,
+                                        style = FlymeType.titleLarge,
                                         fontWeight = FontWeight.SemiBold, color = c.ink3,
                                     )
                                 }
@@ -271,7 +271,7 @@ fun CoverWallPage(vm: AppViewModel) {
                 FlymeCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text(
-                            "排版", fontSize = 16.sp, lineHeight = 20.sp,
+                            "排版", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -280,7 +280,7 @@ fun CoverWallPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "尺寸", fontSize = 16.sp, lineHeight = 20.sp,
+                            "尺寸", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -290,7 +290,7 @@ fun CoverWallPage(vm: AppViewModel) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "${sizes[sizeIdx].first} ${sizes[sizeIdx].second}×${sizes[sizeIdx].third}",
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                         Spacer(Modifier.height(14.dp))
                         Row(
@@ -299,12 +299,12 @@ fun CoverWallPage(vm: AppViewModel) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "列数 $cols", fontSize = 16.sp, lineHeight = 20.sp,
+                                    "列数 $cols", style = FlymeType.cardTitle,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 Text(
                                     "列越多每张封面越小",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                 )
                             }
                             StepperButton("−", "减少列数") {
@@ -317,7 +317,7 @@ fun CoverWallPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "间隙与底色", fontSize = 16.sp, lineHeight = 20.sp,
+                            "间隙与底色", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -340,7 +340,7 @@ fun CoverWallPage(vm: AppViewModel) {
                 if (selected.isEmpty()) {
                     Text(
                         "先选至少一首歌的封面。",
-                        fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 } else {
                     Row(
@@ -358,18 +358,18 @@ fun CoverWallPage(vm: AppViewModel) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
-                    ) { CircularProgressIndicator(color = c.ink) }
+                    ) { FlymeLoadingIndicator(color = c.ink) }
                 }
                 note?.let {
                     Spacer(Modifier.height(12.dp))
-                    Text(it, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                    Text(it, style = FlymeType.caption, color = c.ink2)
                 }
 
                 preview?.let { bmp ->
                     Spacer(Modifier.height(16.dp))
                     Box(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                             .background(c.inset),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -385,7 +385,7 @@ fun CoverWallPage(vm: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "设置或选择已变，这是上一版预览，重新生成后才能保存/分享新版。",
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.warn,
+                            style = FlymeType.micro, color = c.warn,
                         )
                     }
                     Spacer(Modifier.height(14.dp))
@@ -395,7 +395,7 @@ fun CoverWallPage(vm: AppViewModel) {
                     ) {
                         Box(
                             Modifier.weight(1f).height(52.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.inset)
                                 .flymeClickable("保存到相册", enabled = previewFresh && !busy) {
                                     scope.launch {
@@ -412,13 +412,13 @@ fun CoverWallPage(vm: AppViewModel) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "保存到相册", fontSize = 15.sp, lineHeight = 20.sp,
+                                "保存到相册", style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
                         Box(
                             Modifier.weight(1f).height(52.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.ink)
                                 .flymeClickable("分享拼图", enabled = previewFresh && !busy) {
                                     scope.launch {
@@ -433,7 +433,7 @@ fun CoverWallPage(vm: AppViewModel) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "分享", fontSize = 15.sp, lineHeight = 20.sp,
+                                "分享", style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.onInk,
                             )
                         }
@@ -448,12 +448,12 @@ fun CoverWallPage(vm: AppViewModel) {
 private fun TextAction(text: String, onClick: () -> Unit) {
     val c = LocalFlyme.current
     Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
             .flymeClickable(text, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            text, fontSize = 13.sp, lineHeight = 17.sp,
+            text, style = FlymeType.caption,
             fontWeight = FontWeight.SemiBold, color = c.ink2,
         )
     }
@@ -463,12 +463,12 @@ private fun TextAction(text: String, onClick: () -> Unit) {
 private fun StepperButton(text: String, desc: String, onClick: () -> Unit) {
     val c = LocalFlyme.current
     Box(
-        Modifier.size(44.dp).clip(CircleShape).background(c.inset)
+        Modifier.size(48.dp).clip(CircleShape).background(c.inset)
             .flymeClickable(desc, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 20.sp, lineHeight = 24.sp,
+            text, style = FlymeType.sheetTitle,
             fontWeight = FontWeight.SemiBold, color = c.ink,
         )
     }

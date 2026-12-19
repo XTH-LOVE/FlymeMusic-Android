@@ -6,10 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -20,13 +21,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.DownloadManager
+import com.xthlove.flymemusic.data.guestMode
+import com.xthlove.flymemusic.data.isPrivatePlaylist
+import com.xthlove.flymemusic.data.togglePrivatePlaylist
 import com.xthlove.flymemusic.data.DownloadStatus
 import com.xthlove.flymemusic.data.PlaylistSummary
 import com.xthlove.flymemusic.data.Track
@@ -44,13 +46,13 @@ fun SubPageHeader(
 ) {
     val c = LocalFlyme.current
     Row(
-        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassCircleButton(Icons.Outlined.ArrowBack, "返回") { onBack?.invoke() ?: vm.back() }
-        Spacer(Modifier.width(14.dp))
-        Text(title, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, color = c.ink,
-            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(12.dp))
+        Text(title, style = FlymeType.section, color = c.ink,
+            modifier = Modifier.weight(1f).a11yHeading(), maxLines = 1, overflow = TextOverflow.Ellipsis)
         action?.invoke()
     }
 }
@@ -59,17 +61,37 @@ fun SubPageHeader(
 fun PlayAllButton(count: Int, onClick: () -> Unit) {
     val c = LocalFlyme.current
     Row(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(c.ink)
+        Modifier.minTouchTarget()
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.selected)
             .flymeClickable("播放全部 $count 首", onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.PlayArrow, null,
-            tint = if (c.dark) Color(0xFF111114) else Color.White,
+            tint = c.onInk,
             modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(6.dp))
-        Text("播放全部 $count 首", fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
-            color = if (c.dark) Color(0xFF111114) else Color.White)
+        Text("播放全部 $count 首", style = FlymeType.body, fontWeight = FontWeight.SemiBold,
+            color = c.onInk)
+    }
+}
+
+/** 次级操作胶囊：inset 近纯色面、无阴影无描边，与主钮（selected 实色）拉开层级。 */
+@Composable
+private fun SecondaryActionChip(text: String, onClick: () -> Unit) {
+    val c = LocalFlyme.current
+    Box(
+        Modifier.minTouchTarget()
+            .flymeClickable(text, onClick = onClick)
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(c.inset)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, style = FlymeType.body,
+            fontWeight = FontWeight.SemiBold, color = c.ink,
+        )
     }
 }
 
@@ -81,13 +103,15 @@ fun TrackListCard(vm: AppViewModel, tracks: List<Track>) {
     val favoriteKeys = remember(favorites) { favorites.map { it.key }.toSet() }
     FlymeCard(Modifier.fillMaxWidth()) {
         tracks.forEachIndexed { i, t ->
-            TrackRow(
-                track = t, coverUrl = vm.coverOf(t),
-                isFavorite = t.key in favoriteKeys,
-                onClick = { vm.player.playClicked(tracks, t, i) },
-                onToggleFavorite = { vm.store.toggleFavorite(t) },
-                onMore = { actionTrack = t },
-            )
+            key("${t.key}:$i") {
+                TrackRow(
+                    track = t, coverUrl = vm.coverOf(t),
+                    isFavorite = t.key in favoriteKeys,
+                    onClick = { vm.player.playClicked(tracks, t, i) },
+                    onToggleFavorite = { vm.store.toggleFavorite(t) },
+                    onMore = { actionTrack = t },
+                )
+            }
         }
     }
     actionTrack?.let { t -> TrackActionsSheet(vm, t) { actionTrack = null } }
@@ -121,8 +145,15 @@ fun TrackActionsSheet(vm: AppViewModel, track: Track, onDismiss: () -> Unit) {
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
-        Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 32.dp)) {
-            Text(track.name, fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold, color = c.ink,
+        // 可滚动 + 屏高 85% 上限：歌单多/小屏/大字体时不溢出
+        val sheetMaxH = (androidx.compose.ui.platform.LocalConfiguration
+            .current.screenHeightDp * 0.85f).dp
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = sheetMaxH)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp).padding(bottom = 24.dp),
+        ) {
+            Text(track.name, style = FlymeType.sheetTitle, color = c.ink,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             EntryRow(
@@ -130,6 +161,24 @@ fun TrackActionsSheet(vm: AppViewModel, track: Track, onDismiss: () -> Unit) {
                 if (vm.store.isFavorite(track)) "取消收藏" else "收藏",
                 track.artistText,
             ) { vm.store.toggleFavorite(track); onDismiss() }
+            // 队列操作：下一首播放 / 加入队列末尾（无队列时直接播放）
+            EntryRow(
+                Icons.Outlined.SkipNext, "下一首播放",
+                "插到当前歌曲之后",
+            ) {
+                vm.player.playNext(track)
+                vm.toast("将在下一首播放《${track.name}》")
+                onDismiss()
+            }
+            EntryRow(
+                Icons.Outlined.PlaylistAdd, "加入队列",
+                "排到播放队列末尾",
+            ) {
+                vm.player.addToQueue(track)
+                vm.toast("已加入队列《${track.name}》")
+                onDismiss()
+            }
+            ShareSongMenuRow(track)
             // 下载离线入口：状态真实反映队列/已下载，点按去下载页管理
             val dlItem = downloadItems.firstOrNull { it.key == track.key }
             when {
@@ -154,6 +203,8 @@ fun TrackActionsSheet(vm: AppViewModel, track: Track, onDismiss: () -> Unit) {
                     onDismiss()
                 }
             }
+            val hasDetailEntries = track.source == "netease"
+            if (hasDetailEntries) EntryDivider()
             if (track.albumId.isNotBlank() && track.albumId != "0" && track.source == "netease") {
                 EntryRow(Icons.Outlined.Album, "查看专辑", track.album) {
                     onDismiss(); vm.navigate(Screen.AlbumDetail(track.albumId))
@@ -175,8 +226,14 @@ fun TrackActionsSheet(vm: AppViewModel, track: Track, onDismiss: () -> Unit) {
                     onDismiss(); vm.navigate(ContentMv(mvId.toString(), track.name))
                 }
             }
-            Text("加入歌单", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            EntryDivider()
+            Text(
+                "加入歌单", style = FlymeType.caption,
+                fontWeight = FontWeight.SemiBold, color = c.ink2,
+                modifier = Modifier.padding(
+                    start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp,
+                ),
+            )
             userPlaylists.forEach { p ->
                 EntryRow(Icons.Outlined.QueueMusic, p.name, "${p.tracks.size} 首") {
                     vm.store.addToPlaylist(p.id, track)
@@ -244,53 +301,44 @@ fun PlaylistDetailPage(vm: AppViewModel, summary: PlaylistSummary) {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CoverImage(shown.coverUrl, shown.name, 120, 20)
+                CoverImage(shown.coverUrl, shown.name, 120, FlymeTokens.radiusCoverLarge.value.toInt())
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(shown.name, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                        color = c.ink, lineHeight = 28.sp)
+                    Text(shown.name, style = FlymeType.section, color = c.ink)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "${shown.trackCount} 首 · 播放 ${formatCount(shown.playCount)}",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     if (shown.description.isNotBlank()) {
-                        Text(shown.description, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
+                        Text(shown.description, style = FlymeType.caption, color = c.ink3,
                             maxLines = 3, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             if (tracks.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PlayAllButton(tracks.size) { vm.player.playQueue(tracks, 0) }
                     DownloadAllButton(vm, tracks)
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
-                            .clickable {
-                                val p = com.xthlove.flymemusic.data.PlaylistIO
-                                    .addPlaylistToStore(vm.store, shown.name, tracks)
-                                vm.toast("已存为本地歌单「${p.name}」，${p.tracks.size} 首")
-                            }
-                            .padding(horizontal = 18.dp, vertical = 11.dp),
-                    ) {
-                        Text("存为本地歌单", fontSize = 14.sp, lineHeight = 18.sp,
-                            fontWeight = FontWeight.SemiBold, color = c.ink)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SecondaryActionChip("存为本地歌单") {
+                        val p = com.xthlove.flymemusic.data.PlaylistIO
+                            .addPlaylistToStore(vm.store, shown.name, tracks)
+                        vm.toast("已存为本地歌单「${p.name}」，${p.tracks.size} 首")
                     }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
-                            .clickable { vm.navigate(ContentImportExport) }
-                            .padding(horizontal = 18.dp, vertical = 11.dp),
-                    ) {
-                        Text("导入导出", fontSize = 14.sp, lineHeight = 18.sp,
-                            fontWeight = FontWeight.SemiBold, color = c.ink)
+                    SecondaryActionChip("导入导出") {
+                        vm.navigate(ContentImportExport)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+                FlymeCard(Modifier.fillMaxWidth()) {
+                    SharePlaylistMenuRow(shown.name, tracks)
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
         when {
@@ -303,7 +351,7 @@ fun PlaylistDetailPage(vm: AppViewModel, summary: PlaylistSummary) {
             else -> trackRows(
                 tracks = tracks, coverOf = { vm.coverOf(it) },
                 isFavorite = { it.key in favoriteKeys }, keyPrefix = "playlist",
-                onPlay = { i -> tracks.getOrNull(i)?.let { vm.player.playClicked(tracks, it, i) } },
+                onPlay = { i, track -> vm.player.playClicked(tracks, track, i) },
                 onToggleFavorite = { vm.store.toggleFavorite(it) },
                 onMore = onMore,
             )
@@ -314,6 +362,46 @@ fun PlaylistDetailPage(vm: AppViewModel, summary: PlaylistSummary) {
 @Composable
 fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
     val c = LocalFlyme.current
+    // 访客/隐私守卫：访客下自建歌单整体不可见；隐私歌单未验证
+    // 不露内容（深链/返回栈残留也进不来）
+    val privacyRevealed by PrivacyReveal.revealed.collectAsState()
+    if (vm.store.guestMode) {
+        GuestHiddenPage(vm, "自建歌单")
+        return
+    }
+    if (vm.store.isPrivatePlaylist(id) && !privacyRevealed) {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                "这是隐私歌单",
+                style = FlymeType.section, color = c.ink,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "在「应用锁与隐私」验证后临时显示。",
+                style = FlymeType.caption, color = c.ink2,
+            )
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier.minTouchTarget()
+                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                    .background(c.selected)
+                    .flymeClickable("去验证") {
+                        vm.navigate(PrivacyLockScreen)
+                    }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    "去验证", style = FlymeType.body,
+                    fontWeight = FontWeight.SemiBold, color = c.onInk,
+                )
+            }
+        }
+        return
+    }
     val playlists by vm.store.userPlaylists.collectAsState()
     val playlist = playlists.firstOrNull { it.id == id }
     var showRename by remember { mutableStateOf(false) }
@@ -354,63 +442,93 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
             item { EmptyCard("歌单不存在", "它可能已被删除。") }
         } else {
             item {
-                Text("${playlist.tracks.size} 首", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2)
-                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PlaylistMosaicCover(
+                        playlist.id, playlist.name, 84,
+                        FlymeTokens.radiusCoverLarge.value.toInt(),
+                        tracks = playlist.tracks,
+                        coverOf = { vm.coverOf(it) },
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            playlist.name, style = FlymeType.section, color = c.ink,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${playlist.tracks.size} 首 · 自建歌单",
+                            style = FlymeType.caption, color = c.ink2,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 if (playlist.tracks.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PlayAllButton(playlist.tracks.size) {
                             vm.player.playQueue(playlist.tracks, 0)
                         }
                         DownloadAllButton(vm, playlist.tracks)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
-                                .clickable {
-                                    vm.launchAfterSystemConfirm(
-                                        scope, SystemGates.STORAGE_FILES,
-                                    ) {
-                                        pendingExport = com.xthlove.flymemusic.data
-                                            .PlaylistIO.playlistToJson(
-                                                playlist.name, playlist.tracks)
-                                        exportJsonLauncher.launch(
-                                            "${playlist.name}.json")
-                                    }
-                                }
-                                .padding(horizontal = 18.dp, vertical = 11.dp),
-                        ) {
-                            Text("导出 JSON", fontSize = 14.sp, lineHeight = 18.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink)
+                    Spacer(Modifier.height(12.dp))
+                    // 次级操作同排分组：导出两种格式 + 隐私标记，不再各占一行
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SecondaryActionChip("导出 JSON") {
+                            vm.launchAfterSystemConfirm(
+                                scope, SystemGates.STORAGE_FILES,
+                            ) {
+                                pendingExport = com.xthlove.flymemusic.data
+                                    .PlaylistIO.playlistToJson(
+                                        playlist.name, playlist.tracks)
+                                exportJsonLauncher.launch(
+                                    "${playlist.name}.json")
+                            }
                         }
-                        Box(
-                            Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
-                                .clickable {
-                                    vm.launchAfterSystemConfirm(
-                                        scope, SystemGates.STORAGE_FILES,
-                                    ) {
-                                        pendingExport = com.xthlove.flymemusic.data
-                                            .PlaylistIO.playlistToM3u(
-                                                playlist.name, playlist.tracks)
-                                        exportM3uLauncher.launch(
-                                            "${playlist.name}.m3u")
-                                    }
-                                }
-                                .padding(horizontal = 18.dp, vertical = 11.dp),
-                        ) {
-                            Text("导出 M3U", fontSize = 14.sp, lineHeight = 18.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink)
+                        SecondaryActionChip("导出 M3U") {
+                            vm.launchAfterSystemConfirm(
+                                scope, SystemGates.STORAGE_FILES,
+                            ) {
+                                pendingExport = com.xthlove.flymemusic.data
+                                    .PlaylistIO.playlistToM3u(
+                                        playlist.name, playlist.tracks)
+                                exportM3uLauncher.launch(
+                                    "${playlist.name}.m3u")
+                            }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val isPrivate = vm.store.isPrivatePlaylist(playlist.id)
+                        SecondaryActionChip(
+                            if (isPrivate) "隐私歌单 · 点按取消" else "设为隐私歌单",
+                        ) {
+                            val nowPrivate = vm.store
+                                .togglePrivatePlaylist(playlist.id)
+                            vm.toast(
+                                if (nowPrivate) {
+                                    "已设为隐私歌单，曲库与「我的」默认隐藏"
+                                } else {
+                                    "已取消隐私标记"
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    FlymeCard(Modifier.fillMaxWidth()) {
+                        // 快照一份曲目：自建歌单 tracks 是可变列表，
+                        // 分享预览按打开时的内容算
+                        SharePlaylistMenuRow(
+                            playlist.name, playlist.tracks.toList())
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
             if (playlist.tracks.isEmpty()) {
                 item { EmptyCard("歌单是空的", "在歌曲的「···」里把歌加进来。") }
             } else {
-                itemsIndexed(playlist.tracks, key = { i, t -> "user-playlist:$i:${t.key}" },
+                itemsIndexed(playlist.tracks, key = { i, t -> "user-playlist:${t.key}:$i" },
                     contentType = { _, _ -> "track" }) { i, t ->
-                    FlymeCard(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    FlymeCard(Modifier.animateItem().fillMaxWidth().padding(bottom = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
                                 TrackRow(
@@ -423,6 +541,9 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
                             Box(
                                 Modifier.size(48.dp).flymeClickable("从歌单移除《${t.name}》") {
                                     vm.store.removeFromPlaylist(id, t.key)
+                                    vm.toastWithAction(
+                                        "已从歌单移除《${t.name}》", "撤销",
+                                    ) { vm.store.addToPlaylist(id, t) }
                                 },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -446,14 +567,33 @@ fun UserPlaylistDetailPage(vm: AppViewModel, id: String) {
     if (showDelete) {
         AlertDialog(
             onDismissRequest = { showDelete = false },
-            title = { Text("删除歌单") },
-            text = { Text("确定删除「${playlist?.name}」吗？里面的歌曲记录会一并移除。") },
+            title = { Text("删除歌单", style = FlymeType.sheetTitle) },
+            text = {
+                    Text(
+                        "确定删除「${playlist?.name}」吗？里面的歌曲记录会一并移除。",
+                        style = FlymeType.body, color = c.ink2,
+                    )
+                },
             confirmButton = {
                 TextButton(onClick = {
+                    val snapshot = playlist
                     vm.store.deletePlaylist(id); showDelete = false; vm.back()
-                }) { Text("删除", color = c.warn) }
+                    if (snapshot != null) {
+                        vm.toastWithAction(
+                            "已删除歌单「${snapshot.name}」", "撤销",
+                        ) {
+                            vm.store.createPlaylistWithTracks(
+                                snapshot.name, snapshot.tracks.toList(),
+                            )
+                        }
+                    }
+                }) { Text("删除", style = FlymeType.label, color = c.warn) }
             },
-            dismissButton = { TextButton(onClick = { showDelete = false }) { Text("取消") } },
+            dismissButton = {
+                    TextButton(onClick = { showDelete = false }) {
+                        Text("取消", style = FlymeType.label)
+                    }
+                },
         )
     }
 }
@@ -487,26 +627,26 @@ fun AlbumDetailPage(vm: AppViewModel, id: String) {
             else -> {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CoverImage(d.coverUrl, d.name, 120, 20)
+                        CoverImage(d.coverUrl, d.name, 120, FlymeTokens.radiusCoverLarge.value.toInt())
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(d.name, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, color = c.ink)
-                            Text(d.artist, fontSize = 15.sp, lineHeight = 19.sp, color = c.ink2,
+                            Text(d.name, style = FlymeType.section, color = c.ink)
+                            Text(d.artist, style = FlymeType.body, color = c.ink2,
                                 modifier = Modifier.padding(top = 4.dp))
-                            Text("${d.tracks.size} 首", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3)
+                            Text("${d.tracks.size} 首", style = FlymeType.caption, color = c.ink3)
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PlayAllButton(d.tracks.size) { vm.player.playQueue(d.tracks, 0) }
                         DownloadAllButton(vm, d.tracks)
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
                 }
                 trackRows(
                     tracks = d.tracks, coverOf = { vm.coverOf(it) },
                     isFavorite = { it.key in favoriteKeys }, keyPrefix = "album",
-                    onPlay = { i -> d.tracks.getOrNull(i)?.let { vm.player.playClicked(d.tracks, it, i) } },
+                    onPlay = { i, track -> vm.player.playClicked(d.tracks, track, i) },
                     onToggleFavorite = { vm.store.toggleFavorite(it) },
                     onMore = onMore,
                 )
@@ -548,18 +688,18 @@ fun ArtistDetailPage(vm: AppViewModel, id: String, name: String) {
                         CoverImage(d.coverUrl, d.name, 96, 999)
                         Spacer(Modifier.width(16.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(d.name, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, color = c.ink)
+                            Text(d.name, style = FlymeType.section, color = c.ink)
                             if (d.brief.isNotBlank()) {
-                                Text(d.brief, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                Text(d.brief, style = FlymeType.caption, color = c.ink2,
                                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 6.dp))
                             }
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (d.hotSongs.isNotEmpty()) {
                             PlayAllButton(d.hotSongs.size) { vm.player.playQueue(d.hotSongs, 0) }
@@ -568,9 +708,12 @@ fun ArtistDetailPage(vm: AppViewModel, id: String, name: String) {
                         val follows by content.follows.collectAsState()
                         val following = follows.any { it.id == id }
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(if (following) c.inset else c.ink)
-                                .clickable {
+                            Modifier.minTouchTarget()
+                                .flymeClickable(
+                                    if (following) "取消关注 ${d.name}"
+                                    else "关注 ${d.name}",
+                                    selected = following,
+                                ) {
                                     if (following) {
                                         content.unfollow(id)
                                         vm.toast("已取消关注 ${d.name}")
@@ -601,14 +744,15 @@ fun ArtistDetailPage(vm: AppViewModel, id: String, name: String) {
                                         }
                                     }
                                 }
+                                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                .background(if (following) c.inset else c.selected)
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                         ) {
                             Text(
                                 if (following) "已关注" else "关注",
-                                fontSize = 15.sp, lineHeight = 19.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (following) c.ink
-                                else if (c.dark) Color(0xFF111114) else Color.White,
+                                color = if (following) c.ink else c.onInk,
                             )
                         }
                     }
@@ -617,7 +761,7 @@ fun ArtistDetailPage(vm: AppViewModel, id: String, name: String) {
                 trackRows(
                     tracks = d.hotSongs, coverOf = { vm.coverOf(it) },
                     isFavorite = { it.key in favoriteKeys }, keyPrefix = "artist",
-                    onPlay = { i -> d.hotSongs.getOrNull(i)?.let { vm.player.playClicked(d.hotSongs, it, i) } },
+                    onPlay = { i, track -> vm.player.playClicked(d.hotSongs, track, i) },
                     onToggleFavorite = { vm.store.toggleFavorite(it) },
                     onMore = onMore,
                 )
@@ -761,7 +905,9 @@ fun PlaylistSquarePage(vm: AppViewModel) {
                 // 加载更多后的列表+游标更新当日缓存，同日重进不丢
                 vm.store.saveDailySquare(catName, playlists, nextOffset, endReached)
             } catch (e: Exception) {
-                if (gen == generation) vm.toast("加载更多失败，稍后再试")
+                if (gen == generation) vm.toastWithAction(
+                    "加载更多失败，稍后再试", "重试",
+                ) { loadMore() }
             }
             if (gen == generation) loadingMore = false
         }
@@ -800,41 +946,43 @@ fun PlaylistSquarePage(vm: AppViewModel) {
             }
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SQUARE_CATS.forEachIndexed { i, label ->
                     val active = i == cat
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp))
-                            .background(if (active) c.ink else c.surface)
+                        Modifier.minTouchTarget()
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                            .background(if (active) c.selected else c.inset)
                             .flymeClickable(
                                 label, role = androidx.compose.ui.semantics.Role.Tab,
                                 selected = active,
                             ) { if (i != cat) cat = i }
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(label, fontSize = 14.sp, lineHeight = 18.sp,
+                        Text(label, style = FlymeType.body,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) (if (c.dark) Color(0xFF111114) else Color.White) else c.ink2)
+                            color = if (active) c.onInk else c.ink2)
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             FlymeCard(Modifier.fillMaxWidth(), onClick = { vm.navigate(Screen.Migration) }) {
-                Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(c.inset),
+                        Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile)).background(c.inset),
                         contentAlignment = Alignment.Center,
                     ) { Icon(Icons.Outlined.SwapHoriz, null, tint = c.ink) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("跨平台迁移", fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
-                        Text("把网易云歌单迁到其他音源", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                        Text("跨平台迁移", style = FlymeType.cardTitle, color = c.ink)
+                        Text("把网易云歌单迁到其他音源", style = FlymeType.caption, color = c.ink2)
                     }
-                    Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+                    FlymeChevron()
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             if (stale && playlists.isNotEmpty()) {
                 Row(
                     Modifier.padding(bottom = 12.dp),
@@ -843,8 +991,7 @@ fun PlaylistSquarePage(vm: AppViewModel) {
                     Icon(Icons.Outlined.CloudOff, null, tint = c.ink3,
                         modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("网络不佳，显示上次的歌单", fontSize = 12.sp,
-                        lineHeight = 15.sp, color = c.ink3)
+                    Text("网络不佳，显示上次的歌单", style = FlymeType.micro, color = c.ink3)
                 }
             }
         }
@@ -882,25 +1029,17 @@ fun PlaylistSquarePage(vm: AppViewModel) {
                     ) {
                         when {
                             loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
+                                FlymeLoadingIndicator(
                                     Modifier.size(16.dp), color = c.ink2, strokeWidth = 2.dp,
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("正在加载更多…", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                                Text("正在加载更多…", style = FlymeType.caption, color = c.ink2)
                             }
                             endReached -> Text(
                                 "已经到底啦，下拉刷新换一批",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
+                                style = FlymeType.caption, color = c.ink3,
                             )
-                            else -> Box(
-                                Modifier.clip(RoundedCornerShape(999.dp))
-                                    .background(c.inset)
-                                    .flymeClickable("加载更多歌单") { loadMore() }
-                                    .padding(horizontal = 26.dp, vertical = 12.dp),
-                            ) {
-                                Text("加载更多", fontSize = 14.sp, lineHeight = 18.sp,
-                                    fontWeight = FontWeight.SemiBold, color = c.ink)
-                            }
+                            else -> SecondaryActionChip("加载更多") { loadMore() }
                         }
                     }
                 }
@@ -938,7 +1077,7 @@ fun ChartsPage(vm: AppViewModel) {
         item {
             SubPageHeader(vm, "排行榜")
             SegmentedControl(listOf("网易云", "QQ 音乐"), segment) { segment = it }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
         }
         val list = if (segment == 0) neteaseCharts else qqCharts
         when {
@@ -953,21 +1092,21 @@ fun ChartsPage(vm: AppViewModel) {
                 list, key = { "chart:${it.source}:${it.id}" },
                 contentType = { "chart" },
             ) { p ->
-                FlymeCard(Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                FlymeCard(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     onClick = { vm.navigate(Screen.PlaylistDetail(p)) }) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CoverImage(p.coverUrl, p.name, 56, 14)
+                        CoverImage(p.coverUrl, p.name, 56, FlymeTokens.radiusCover.value.toInt())
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(p.name, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
+                            Text(p.name, style = FlymeType.cardTitle, color = c.ink)
                             Text(
                                 if (p.description.isNotBlank()) p.description
                                 else "播放 ${formatCount(p.playCount)}",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+                        FlymeChevron()
                     }
                 }
             }
@@ -989,7 +1128,11 @@ fun HistoryPage(vm: AppViewModel) {
             SubPageHeader(vm, "播放历史") {
                 if (recents.isNotEmpty()) {
                     GlassCircleButton(Icons.Outlined.DeleteOutline, "清空") {
-                        vm.store.clearRecents(); vm.toast("播放历史已清空")
+                        val snapshot = recents
+                        vm.store.clearRecents()
+                        vm.toastWithAction("播放历史已清空", "撤销") {
+                            snapshot.asReversed().forEach { vm.store.addRecent(it) }
+                        }
                     }
                 }
             }
@@ -1003,12 +1146,12 @@ fun HistoryPage(vm: AppViewModel) {
         } else {
             item {
                 PlayAllButton(recents.size) { vm.player.playQueue(recents, 0) }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
             trackRows(
                 tracks = recents, coverOf = { vm.coverOf(it) },
                 isFavorite = { it.key in favoriteKeys }, keyPrefix = "history",
-                onPlay = { i -> recents.getOrNull(i)?.let { vm.player.playClicked(recents, it, i) } },
+                onPlay = { i, track -> vm.player.playClicked(recents, track, i) },
                 onToggleFavorite = { vm.store.toggleFavorite(it) },
                 onMore = onMore,
             )
@@ -1035,12 +1178,12 @@ fun FavoritesPage(vm: AppViewModel) {
         } else {
             item {
                 PlayAllButton(favorites.size) { vm.player.playQueue(favorites, 0) }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
             trackRows(
                 tracks = favorites, coverOf = { vm.coverOf(it) },
                 isFavorite = { it.key in favoriteKeys }, keyPrefix = "favorites",
-                onPlay = { i -> favorites.getOrNull(i)?.let { vm.player.playClicked(favorites, it, i) } },
+                onPlay = { i, track -> vm.player.playClicked(favorites, track, i) },
                 onToggleFavorite = { vm.store.toggleFavorite(it) },
                 onMore = onMore,
             )

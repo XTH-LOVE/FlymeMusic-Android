@@ -124,7 +124,7 @@ fun CreativePlaybackPage(vm: AppViewModel) {
             SubPageHeader(vm, "播放小机关")
             Text(
                 "两个默认关闭的开关，打开前先看清它们会做什么。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
 
             SectionTitle("静音段跳过")
@@ -175,16 +175,16 @@ fun CreativePlaybackPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "这首会怎么跳", fontSize = 16.sp, lineHeight = 20.sp,
+                        "这首会怎么跳", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(previewText, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text(previewText, style = FlymeType.caption, color = c.ink2)
                     lastSkip?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "最近一次：$it",
-                            fontSize = 13.sp, lineHeight = 18.sp, color = c.emerald,
+                            style = FlymeType.caption, color = c.emerald,
                         )
                     }
                 }
@@ -196,7 +196,7 @@ fun CreativePlaybackPage(vm: AppViewModel) {
                     "无歌词、纯音乐不跳。误跳防护：手动拖动进度进前奏/间奏不会被拽走、" +
                     "每段只跳一次、首句超过 90 秒或空档超过 60 秒视为歌词时间可疑不跳、" +
                     "曲尾 10 秒不跳、AB 循环精听时不跳。",
-                fontSize = 12.sp, lineHeight = 17.sp, color = c.ink3,
+                style = FlymeType.micro, color = c.ink3,
             )
 
             SectionTitle("耳机摘下外放续播")
@@ -236,19 +236,19 @@ fun CreativePlaybackPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "当前声音输出", fontSize = 16.sp, lineHeight = 20.sp,
+                        "当前声音输出", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        outputLabel, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        outputLabel, style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "媒体播放的路由由系统管理：耳机断开后自动回扬声器，" +
                             "本功能做的只是「不暂停」。个别机型蓝牙断开时系统可能" +
                             "先短暂静音再出声，属系统行为。",
-                        fontSize = 12.sp, lineHeight = 17.sp, color = c.ink3,
+                        style = FlymeType.micro, color = c.ink3,
                     )
                 }
             }
@@ -268,12 +268,12 @@ private fun ThresholdRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                title, fontSize = 16.sp, lineHeight = 20.sp,
+                title, style = FlymeType.cardTitle,
                 fontWeight = FontWeight.SemiBold,
                 color = if (enabled) c.ink else c.ink3,
             )
             Text(
-                "当前 $value $unit", fontSize = 13.sp, lineHeight = 17.sp,
+                "当前 $value $unit", style = FlymeType.caption,
                 color = if (enabled) c.ink2 else c.ink3,
             )
         }
@@ -289,13 +289,13 @@ private fun ThresholdButton(
 ) {
     val c = LocalFlyme.current
     Box(
-        Modifier.size(44.dp).clip(CircleShape)
+        Modifier.size(48.dp).clip(CircleShape)
             .background(if (enabled) c.inset else c.surface)
             .flymeClickable(desc, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 20.sp, lineHeight = 24.sp,
+            text, style = FlymeType.sheetTitle,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) c.ink else c.ink3,
         )

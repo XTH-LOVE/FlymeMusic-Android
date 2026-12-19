@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,12 @@ fun rememberBeatVisuals(isPlaying: Boolean, enabled: Boolean): State<BeatVisuals
         } catch (_: Exception) { false }
     }
     val visuals = remember { mutableStateOf(BeatVisuals()) }
+    // 频谱消费者登记：可见且启用时才让音频链做 FFT，
+    // 离开播放页/关律动即释放，后台零频谱开销
+    DisposableEffect(enabled) {
+        if (enabled) SpectrumBus.acquire()
+        onDispose { if (enabled) SpectrumBus.release() }
+    }
     LaunchedEffect(isPlaying, enabled, powerSave) {
         if (!enabled) {
             visuals.value = BeatVisuals()

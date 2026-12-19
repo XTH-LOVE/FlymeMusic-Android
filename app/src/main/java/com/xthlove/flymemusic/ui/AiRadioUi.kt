@@ -1,6 +1,7 @@
 package com.xthlove.flymemusic.ui
 
 import android.content.Intent
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -47,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -95,23 +100,24 @@ fun AiRadioSettingsCard(vm: AppViewModel) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusCover))
                         .background(c.inset),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Outlined.Podcasts, null, tint = c.ink) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "AI 陪听电台", fontSize = 16.sp, lineHeight = 20.sp,
+                        "AI 陪听电台", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Text(
                         "歌与歌之间语音串场介绍下一首，串场时音乐自动压低音量",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
                 Switch(
                     checked = enabled,
+                    modifier = Modifier.a11ySwitch("AI 陪听电台", enabled),
                     onCheckedChange = { on ->
                         enabled = on
                         AiRadioSettings.setEnabled(vm.store, on)
@@ -127,7 +133,7 @@ fun AiRadioSettingsCard(vm: AppViewModel) {
             if (enabled) {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "串场频率", fontSize = 14.sp, lineHeight = 18.sp,
+                    "串场频率", style = FlymeType.bodySmall,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -141,17 +147,17 @@ fun AiRadioSettingsCard(vm: AppViewModel) {
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "串场音量", fontSize = 14.sp, lineHeight = 18.sp,
+                        "串场音量", style = FlymeType.bodySmall,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        "${(volume * 100).toInt()}%", fontSize = 13.sp,
-                        lineHeight = 17.sp, color = c.ink2,
+                        "${(volume * 100).toInt()}%", style = FlymeType.caption, color = c.ink2,
                     )
                 }
                 Slider(
                     value = volume,
+                    modifier = Modifier.a11ySlider("串场音量", "${(volume * 100).toInt()}%"),
                     onValueChange = { volume = it },
                     onValueChangeFinished = {
                         AiRadioSettings.setVolume(vm.store, volume)
@@ -178,13 +184,13 @@ fun AiRadioSettingsCard(vm: AppViewModel) {
                 val note = status.ifBlank { ttsError ?: "" }
                 if (note.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
-                    Text(note, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text(note, style = FlymeType.caption, color = c.ink2)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "文案由 AI 模型生成；模型不可用时用本地模板（只拼真实歌名/歌手），" +
                         "状态行会注明来源。语音用系统朗读引擎。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                 )
             }
         }
@@ -200,8 +206,8 @@ private fun AiRadioPill(
 ) {
     val c = LocalFlyme.current
     Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(999.dp))
+        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
+            .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusChip))
             .flymeClickable(label, enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -209,7 +215,7 @@ private fun AiRadioPill(
             Icon(icon, null, tint = c.ink, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                label, fontSize = 13.sp, lineHeight = 17.sp,
+                label, style = FlymeType.caption,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
             )
         }
@@ -250,7 +256,7 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
         }
     }
 
-    FlymeCard(Modifier.fillMaxWidth(), radius = 24) {
+    FlymeCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Row(
                 Modifier.fillMaxWidth().then(
@@ -266,12 +272,12 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "一句话点歌", fontSize = 16.sp, lineHeight = 20.sp,
+                        "一句话点歌", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Text(
                         "说个场景，直接组好队列开播",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
                 if (collapsible) {
@@ -286,23 +292,21 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                        Modifier.weight(1f).clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(c.inset)
                             .padding(horizontal = 16.dp, vertical = 11.dp),
                     ) {
                         if (input.isEmpty()) {
                             Text(
                                 "比如：下雨天开车听的歌",
-                                fontSize = 14.sp, lineHeight = 18.sp, color = c.ink3,
+                                style = FlymeType.bodySmall, color = c.ink3,
                             )
                         }
                         BasicTextField(
                             value = input,
                             onValueChange = { input = it },
                             singleLine = true,
-                            textStyle = TextStyle(
-                                fontSize = 14.sp, lineHeight = 18.sp, color = c.ink,
-                            ),
+                            textStyle = FlymeType.bodySmall.copy(color = c.ink),
                             cursorBrush = SolidColor(c.ink),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { start(input) }),
@@ -313,7 +317,7 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                     }
                     Spacer(Modifier.width(10.dp))
                     Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(999.dp))
+                        Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(c.ink)
                             .flymeClickable("按场景生成队列并播放", enabled = !busy) {
                                 start(input)
@@ -341,7 +345,7 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                 ) {
                     AiSceneRadio.PRESETS.forEach { preset ->
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.inset)
                                 .flymeClickable("$preset，开播", enabled = !busy) {
                                     input = preset
@@ -350,7 +354,7 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                preset, fontSize = 13.sp, lineHeight = 17.sp,
+                                preset, style = FlymeType.caption,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
@@ -358,7 +362,7 @@ fun SceneRadioCard(vm: AppViewModel, collapsible: Boolean = false) {
                 }
                 if (note.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
-                    Text(note, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text(note, style = FlymeType.caption, color = c.ink2)
                 }
             }
         }
@@ -379,6 +383,10 @@ fun YearPersonaCard(vm: AppViewModel) {
     var interpNote by remember(events.size) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    // 年度回顾翻页（动效 27）：强度决定翻页变换幅度，
+    // 关闭档手势翻页照常、只是没有缩放淡化过程。
+    val motionIntensity = rememberFlymeMotionIntensity()
+    val personaGrowRegistry = remember { mutableSetOf<Any>() }
 
     fun ensureInterpretation(onReady: (String) -> Unit) {
         if (data == null) return
@@ -413,21 +421,21 @@ fun YearPersonaCard(vm: AppViewModel) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusCover))
                         .background(c.inset),
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Outlined.AutoAwesome, null, tint = c.emerald) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "年度听歌人格", fontSize = 16.sp, lineHeight = 20.sp,
+                        "年度听歌人格", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Text(
                         if (data == null) "真实统计生成，不编造"
                         else "${data.periodLabel} · ${data.plays} 次播放 · " +
                             "约 ${data.hoursText} 小时 · 活跃 ${data.activeDays} 天",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
@@ -435,47 +443,346 @@ fun YearPersonaCard(vm: AppViewModel) {
             if (data == null) {
                 Text(
                     result.insufficientReason,
-                    fontSize = 14.sp, lineHeight = 20.sp, color = c.ink2,
+                    style = FlymeType.bodySmall, color = c.ink2,
                 )
             } else {
-                Text(
-                    data.mainTag.name, fontSize = 30.sp, lineHeight = 36.sp,
-                    fontWeight = FontWeight.Bold, color = c.ink,
+                // 年度回顾翻页卡（动效 27）：人格 / 数字 / 榜单 /
+                // 时段四页，全部真实年度数据（口径见 YearPersona），
+                // 左右滑动或点页指示翻页；解读与分享按钮在页外常驻，
+                // 不埋进某一页。数据不足时不进这里，如实显示差多少。
+                val pageTitles = listOf(
+                    "听歌人格", "${data.periodLabel}数字",
+                    "常听榜单", "时段分布",
                 )
-                Text(
-                    data.mainTag.evidence, fontSize = 13.sp, lineHeight = 17.sp,
-                    color = c.ink2,
-                )
-                if (data.tags.size > 1) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                val pagerState = rememberPagerState(pageCount = { 4 })
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth().height(196.dp),
+                ) { page ->
+                    Column(
+                        Modifier.fillMaxWidth().graphicsLayer {
+                            // 翻页变换：离中心越远越淡越小，幅度乘
+                            // amplitude；绘制层读偏移不重组页面
+                            val offset = (pagerState.currentPage - page) +
+                                pagerState.currentPageOffsetFraction
+                            val distance = (if (offset < 0f) -offset else offset)
+                                .coerceIn(0f, 1f)
+                            val amp = FlymeMotion.amplitude(motionIntensity)
+                            alpha = 1f - 0.55f * amp * distance
+                            rotationY = -28f * amp * offset.coerceIn(-1f, 1f)
+                            cameraDistance = 18f * density
+                            val s = 1f - 0.12f * amp * distance
+                            scaleX = s
+                            scaleY = s
+                        },
                     ) {
-                        data.tags.drop(1).forEach { tag ->
-                            Box(
-                                Modifier.clip(RoundedCornerShape(999.dp))
-                                    .background(c.inset)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
+                        when (page) {
+                            0 -> {
                                 Text(
-                                    tag.name, fontSize = 13.sp, lineHeight = 17.sp,
-                                    fontWeight = FontWeight.SemiBold, color = c.ink,
+                                    data.mainTag.name, style = FlymeType.display,
+                                    fontWeight = FontWeight.Bold, color = c.ink,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    data.mainTag.evidence,
+                                    style = FlymeType.caption, color = c.ink2,
+                                )
+                                if (data.tags.size > 1) {
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(
+                                        Modifier.horizontalScroll(
+                                            rememberScrollState(),
+                                        ),
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        data.tags.drop(1).forEach { tag ->
+                                            Box(
+                                                Modifier.clip(
+                                                    RoundedCornerShape(
+                                                        FlymeTokens.radiusChip,
+                                                    ),
+                                                )
+                                                    .background(c.inset)
+                                                    .padding(
+                                                        horizontal = 12.dp,
+                                                        vertical = 6.dp,
+                                                    ),
+                                            ) {
+                                                Text(
+                                                    tag.name,
+                                                    style = FlymeType.caption,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = c.ink,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        data.tags.drop(1)
+                                            .joinToString(" · ") { it.evidence },
+                                        style = FlymeType.micro, color = c.ink3,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            1 -> {
+                                val stats = listOf(
+                                    "${data.plays}" to "次播放",
+                                    data.hoursText to "小时聆听",
+                                    "${data.activeDays}" to "活跃天数",
+                                    "${data.distinctSongs}" to "首不同的歌",
+                                    "${data.distinctArtists}" to "位歌手",
+                                    "${data.peakMonth} 月" to
+                                        "最投入 · ${data.peakMonthPlays} 次",
+                                )
+                                stats.chunked(3).forEach { rowStats ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        rowStats.forEach { (value, label) ->
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    value,
+                                                    style = FlymeType.sheetTitle,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = c.ink, maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    label,
+                                                    style = FlymeType.caption,
+                                                    color = c.ink2, maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (data.firstDateText.isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "记录始于 ${data.firstDateText}",
+                                        style = FlymeType.caption,
+                                        color = c.ink2,
+                                    )
+                                }
+                            }
+                            2 -> {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(16.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "常听歌手",
+                                            style = FlymeType.label,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.ink2,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        if (data.topArtists.isEmpty()) {
+                                            Text(
+                                                "暂无记录",
+                                                style = FlymeType.caption,
+                                                color = c.ink3,
+                                            )
+                                        }
+                                        data.topArtists.take(3)
+                                            .forEachIndexed { i, (name, count) ->
+                                                Text(
+                                                    "${i + 1}. $name · $count 次",
+                                                    style = FlymeType.bodySmall,
+                                                    color = c.ink, maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .padding(vertical = 3.dp),
+                                                )
+                                            }
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "最常回放",
+                                            style = FlymeType.label,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.ink2,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        if (data.topSongs.isEmpty()) {
+                                            Text(
+                                                "暂无记录",
+                                                style = FlymeType.caption,
+                                                color = c.ink3,
+                                            )
+                                        }
+                                        data.topSongs.take(3)
+                                            .forEachIndexed { i, song ->
+                                                Text(
+                                                    "${i + 1}. 《${song.first}》" +
+                                                        " · ${song.third} 次",
+                                                    style = FlymeType.bodySmall,
+                                                    color = c.ink, maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .padding(vertical = 3.dp),
+                                                )
+                                            }
+                                    }
+                                }
+                            }
+                            else -> {
+                                // 时段条生长（与统计页同一生长因子，
+                                // 终宽与真实占比严格相等）
+                                val periodProgress = rememberGrowProgress(
+                                    key = "persona-period:${data.periodLabel}",
+                                    intensity = motionIntensity,
+                                    resumed = rememberFlymeResumed(),
+                                    registry = personaGrowRegistry,
+                                )
+                                val periodLabels =
+                                    listOf("清晨", "午后", "夜晚", "深夜")
+                                val maxShare = data.periodShares
+                                    .maxOrNull() ?: 0f
+                                data.periodShares.forEachIndexed { i, share ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(vertical = 7.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            periodLabels.getOrElse(i) { "" },
+                                            style = FlymeType.caption,
+                                            color = c.ink2,
+                                            modifier = Modifier.width(36.dp),
+                                        )
+                                        Box(
+                                            Modifier.weight(1f).height(8.dp)
+                                                .clip(
+                                                    RoundedCornerShape(
+                                                        FlymeTokens.radiusChip,
+                                                    ),
+                                                )
+                                                .background(c.inset),
+                                        ) {
+                                            Box(
+                                                Modifier.fillMaxWidth(
+                                                    (share * growFactor(
+                                                        periodProgress.value,
+                                                        i,
+                                                        data.periodShares.size,
+                                                        motionIntensity,
+                                                    )).coerceIn(0f, 1f),
+                                                ).height(8.dp)
+                                                    .clip(
+                                                        RoundedCornerShape(
+                                                            FlymeTokens.radiusChip,
+                                                        ),
+                                                    )
+                                                    .background(
+                                                        if (share == maxShare &&
+                                                            share > 0f
+                                                        ) {
+                                                            c.emerald
+                                                        } else {
+                                                            c.ink
+                                                        },
+                                                    ),
+                                            )
+                                        }
+                                        Text(
+                                            "${(share * 100).toInt()}%",
+                                            style = FlymeType.caption,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.ink,
+                                            modifier = Modifier.width(44.dp)
+                                                .padding(start = 10.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "清晨 5–11 点 · 午后 11–18 点 · " +
+                                        "夜晚 18–23 点 · 深夜 23–5 点",
+                                    style = FlymeType.micro, color = c.ink3,
                                 )
                             }
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 页指示：当前页拉长，点按直达；读屏报页名
+                    pageTitles.forEachIndexed { i, title ->
+                        val selected = pagerState.currentPage == i
+                        val dotWidth by animateDpAsState(
+                            targetValue = if (selected) 18.dp else 6.dp,
+                            animationSpec = FlymeMotion.tweenFast(
+                                motionIntensity > 0,
+                            ),
+                            label = "personaDot$i",
+                        )
+                        Box(
+                            Modifier.minTouchTarget()
+                                .flymeClickable(
+                                    "年度回顾第 ${i + 1} 页：$title",
+                                ) {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(i)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.width(dotWidth).height(6.dp)
+                                    .clip(
+                                        RoundedCornerShape(
+                                            FlymeTokens.radiusChip,
+                                        ),
+                                    )
+                                    .background(
+                                        if (selected) c.ink else c.inset,
+                                    ),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        pageTitles[pagerState.currentPage],
+                        style = FlymeType.caption,
+                        fontWeight = FontWeight.SemiBold, color = c.ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "左右滑动翻页",
+                        style = FlymeType.micro, color = c.ink3,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (interpretation.isNotBlank()) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        interpretation, fontSize = 14.sp, lineHeight = 21.sp,
+                        interpretation, style = FlymeType.bodySmall,
                         color = c.ink,
                     )
                     if (interpNote.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            interpNote, fontSize = 12.sp, lineHeight = 16.sp,
+                            interpNote, style = FlymeType.micro,
                             color = c.ink3,
                         )
                     }

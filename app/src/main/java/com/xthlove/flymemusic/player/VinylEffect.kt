@@ -22,7 +22,7 @@ import kotlin.random.Random
 object VinylEffectState {
     @Volatile var enabled: Boolean = false
     /** 强度 0..1：滚降深度 + 噪声密度/音量一起缩放。 */
-    @Volatile var intensity: Float = 0.5f
+    @Volatile var intensity: Float = 0.3f
 
     /** 冷启动/进设置页时从持久化设置同步一次。 */
     fun syncFrom(store: Store) {
@@ -96,14 +96,17 @@ private class VinylLowPass {
  * 未接入前本处理器不参与播放，开关只落盘不发声——
  * 页面文案已如实标注，协调者接线后即生效。
  *
- * 始终 isActive：关闭时字节透传（与 ExperienceAudioProcessor
- * 同策略），换来开关即时生效。非 16bit/float PCM 原样透传；
- * 多于 2 声道时只处理前两声道，其余透传。
+ * 始终 isActive（开关即时生效）；关闭时不处理、只拷自有
+ * scratch 交出（零拷贝透传会让 Media3 跳过下游限幅器）。
+ * 非 16bit/float PCM 原样拷贝；多于 2 声道只处理前两声道。
  */
 class VinylAudioProcessor : AudioProcessor {
     private var inputFormat: AudioProcessor.AudioFormat =
         AudioProcessor.AudioFormat.NOT_SET
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    // 复用 scratch：旧版 getOutput 后 outputBuffer 置空、每块
+    // PCM 都 allocateDirect 新缓冲，分配抖动会造成欠载杂音
+    private var scratch: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
     private val lpL = VinylLowPass()
@@ -126,8 +129,8 @@ class VinylAudioProcessor : AudioProcessor {
         if (configuredRate != inputAudioFormat.sampleRate) {
             configuredRate = inputAudioFormat.sampleRate
             configuredIntensity = -1f // 强制按新采样率重算滤波系数
-            resetStates()
         }
+        resetStates() // 点歌新流清底噪/噼啪残留状态
         return inputAudioFormat
     }
 
@@ -140,21 +143,23 @@ class VinylAudioProcessor : AudioProcessor {
         val processable = VinylEffectState.enabled && channels >= 1 &&
             (encoding == C.ENCODING_PCM_16BIT || encoding == C.ENCODING_PCM_FLOAT)
 
-        if (outputBuffer.capacity() < inputBuffer.remaining()) {
-            outputBuffer = ByteBuffer.allocateDirect(inputBuffer.remaining())
+        if (!processable) {
+            // 关时不处理，但恒拷自有 scratch（透传会跳过下游限幅）
+            scratch = copyInputToScratch(inputBuffer, scratch)
+            outputBuffer = scratch
+            return
+        }
+        if (scratch.capacity() < inputBuffer.remaining()) {
+            scratch = ByteBuffer.allocateDirect(inputBuffer.remaining())
                 .order(ByteOrder.nativeOrder())
         }
+        outputBuffer = scratch
         outputBuffer.clear()
-
-        if (!processable) {
-            outputBuffer.put(inputBuffer)
+        refreshFilterIfNeeded()
+        if (encoding == C.ENCODING_PCM_16BIT) {
+            process16(inputBuffer, channels)
         } else {
-            refreshFilterIfNeeded()
-            if (encoding == C.ENCODING_PCM_16BIT) {
-                process16(inputBuffer, channels)
-            } else {
-                processFloat(inputBuffer, channels)
-            }
+            processFloat(inputBuffer, channels)
         }
         outputBuffer.flip()
     }
@@ -189,27 +194,28 @@ class VinylAudioProcessor : AudioProcessor {
         val whiteL = random.nextDouble() * 2 - 1
         noiseLpHiL += aHi * (whiteL - noiseLpHiL)
         noiseLpLoL += aLo * (whiteL - noiseLpLoL)
-        val surfaceL = (noiseLpHiL - noiseLpLoL) * 0.012 * intensity
+        val surfaceL = (noiseLpHiL - noiseLpLoL) * 0.008 * intensity
         var surfaceR = 0.0
         if (stereo) {
             val whiteR = random.nextDouble() * 2 - 1
             noiseLpHiR += aHi * (whiteR - noiseLpHiR)
             noiseLpLoR += aLo * (whiteR - noiseLpLoR)
-            surfaceR = (noiseLpHiR - noiseLpLoR) * 0.012 * intensity
+            surfaceR = (noiseLpHiR - noiseLpLoR) * 0.008 * intensity
         }
 
         // 噼啪脉冲：泊松点火。强度 0.5 时每声道约每秒 6~10 个可闻爆点，
         // 多数很小、偶尔一个大的（幅度分布取平方偏向小脉冲）。
         val fireP = intensity * 0.00022
         if (random.nextDouble() < fireP) {
-            val amp = (0.03 + 0.30 * random.nextDouble().let { it * it }) * intensity
+            // 增益预算：噼啪幅度封顶约 0.20（旧 0.33 叠满幅音乐必爆）
+            val amp = (0.02 + 0.18 * random.nextDouble().let { it * it }) * intensity
             crackleL = if (random.nextBoolean()) amp else -amp
             // 衰减时长 0.3~2.5ms：划痕越深拖得越长
             val durSamples = rate * (0.0003 + random.nextDouble() * 0.0022)
             crackleDecayL = exp(-1.0 / durSamples)
         }
         if (stereo && random.nextDouble() < fireP) {
-            val amp = (0.03 + 0.30 * random.nextDouble().let { it * it }) * intensity
+            val amp = (0.02 + 0.18 * random.nextDouble().let { it * it }) * intensity
             crackleR = if (random.nextBoolean()) amp else -amp
             val durSamples = rate * (0.0003 + random.nextDouble() * 0.0022)
             crackleDecayR = exp(-1.0 / durSamples)
@@ -225,19 +231,18 @@ class VinylAudioProcessor : AudioProcessor {
 
         // 音乐做旧：低通滚降 + 轻饱和。饱和量随强度，干湿混合保住原动态
         val agedL = lpL.process(l.toDouble())
-        val satL = tanh(agedL * (1.0 + 0.55 * intensity)) /
-            tanh(1.0 + 0.55 * intensity)
+        val satL = tanh(agedL * (1.0 + 0.40 * intensity)) /
+            tanh(1.0 + 0.40 * intensity)
         val outL = satL + surfaceL + popL
-        if (!stereo) return softClip(outL).toFloat() to 0f
+        if (!stereo) return softKneeClip(outL.toFloat()) to 0f
         val agedR = lpR.process(r.toDouble())
-        val satR = tanh(agedR * (1.0 + 0.55 * intensity)) /
-            tanh(1.0 + 0.55 * intensity)
+        val satR = tanh(agedR * (1.0 + 0.40 * intensity)) /
+            tanh(1.0 + 0.40 * intensity)
         val outR = satR + surfaceR + popR
-        return softClip(outL).toFloat() to softClip(outR).toFloat()
+        // 双声道联动连续软膝（共用，天花板 0.89）：旧 softClip
+        // 在 0.88 阈值处跳变约 +0.05，是杂音来源
+        return softKneeClipPair(outL.toFloat(), outR.toFloat())
     }
-
-    private fun softClip(x: Double): Double =
-        if (x in -0.88..0.88) x else tanh(x * 1.12) / tanh(1.12) * 0.99
 
     private fun process16(input: ByteBuffer, channels: Int) {
         input.order(ByteOrder.LITTLE_ENDIAN)

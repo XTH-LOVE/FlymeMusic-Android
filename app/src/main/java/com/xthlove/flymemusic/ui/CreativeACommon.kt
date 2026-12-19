@@ -36,20 +36,20 @@ internal fun CreativeTextField(
     val c = LocalFlyme.current
     Box(
         modifier.height(48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusInner))
             .background(c.inset)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(16.dp))
+            .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusInner))
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) {
-            Text(placeholder, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink3)
+            Text(placeholder, style = FlymeType.body, color = c.ink3)
         }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, color = c.ink),
+            textStyle = FlymeType.body.copy(color = c.ink),
             cursorBrush = SolidColor(c.ink),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -59,7 +59,7 @@ internal fun CreativeTextField(
 @Composable
 internal fun CreativeNote(text: String) {
     val c = LocalFlyme.current
-    Text(text, fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3)
+    Text(text, style = FlymeType.micro, color = c.ink3)
 }
 
 @Composable
@@ -67,12 +67,12 @@ internal fun CreativeSectionTitle(text: String, hint: String = "") {
     val c = LocalFlyme.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text, fontSize = 16.sp, lineHeight = 20.sp,
+            text, style = FlymeType.cardTitle,
             fontWeight = FontWeight.SemiBold, color = c.ink,
         )
         if (hint.isNotBlank()) {
             Spacer(Modifier.width(8.dp))
-            Text(hint, fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3)
+            Text(hint, style = FlymeType.micro, color = c.ink3)
         }
     }
 }

@@ -158,25 +158,25 @@ fun BirthdayPage(vm: AppViewModel) {
                 isToday -> {
                     Text(
                         "生日快乐！",
-                        fontSize = 30.sp, lineHeight = 38.sp,
+                        style = FlymeType.display,
                         fontWeight = FontWeight.Bold, color = c.ink,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "今天是你的生日，这份歌单是为你准备的。" +
                             "愿新的一岁，喜欢的歌都单曲循环。",
-                        fontSize = 15.sp, lineHeight = 21.sp, color = c.ink2,
+                        style = FlymeType.body, color = c.ink2,
                     )
                 }
                 vm.store.birthdaySet -> Text(
                     "距你的生日还有 $daysUntil 天，先预览这份专属歌单，" +
                         "生日当天首页会有祝福卡。",
-                    fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                 )
                 else -> Text(
                     "设置生日后，生日当天首页会有祝福，" +
                         "这里会生成一份按年份与经典拼的专属歌单。非生日也能预览。",
-                    fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -186,7 +186,7 @@ fun BirthdayPage(vm: AppViewModel) {
                 Column(Modifier.padding(16.dp)) {
                     BatchBCardTitle("你的生日")
                     Spacer(Modifier.height(12.dp))
-                    Text("月份", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                    Text("月份", style = FlymeType.caption, color = c.ink2)
                     Spacer(Modifier.height(8.dp))
                     BirthdayChips(
                         options = (1..12).map { "${it}月" },
@@ -196,7 +196,7 @@ fun BirthdayPage(vm: AppViewModel) {
                         vm.store.birthdayMonth = month
                     }
                     Spacer(Modifier.height(14.dp))
-                    Text("日期", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                    Text("日期", style = FlymeType.caption, color = c.ink2)
                     Spacer(Modifier.height(8.dp))
                     BirthdayChips(
                         options = (1..31).map { "${it}日" },
@@ -208,7 +208,7 @@ fun BirthdayPage(vm: AppViewModel) {
                     Spacer(Modifier.height(14.dp))
                     Text(
                         "出生年（可选，填了才能按你出生那年选歌）",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -233,7 +233,7 @@ fun BirthdayPage(vm: AppViewModel) {
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 "清除生日",
-                                fontSize = 14.sp, lineHeight = 18.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink2,
                                 modifier = Modifier
                                     .flymeClickable("清除已设置的生日") {
@@ -290,7 +290,7 @@ fun BirthdayPage(vm: AppViewModel) {
                 Row {
                     Text(
                         "存为我的歌单",
-                        fontSize = 14.sp, lineHeight = 18.sp,
+                        style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         modifier = Modifier
                             .flymeClickable("把生日歌单存为我的歌单") {
@@ -307,7 +307,7 @@ fun BirthdayPage(vm: AppViewModel) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "换一批",
-                        fontSize = 14.sp, lineHeight = 18.sp,
+                        style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink2,
                         modifier = Modifier
                             .flymeClickable("重新加载生日歌单") { load() }
@@ -329,7 +329,7 @@ fun BirthdayPage(vm: AppViewModel) {
                 isFavorite = { t -> favorites.any { it.key == t.key } },
                 currentKey = playerState.current?.key,
                 keyPrefix = "birthday:$title",
-                onPlay = { index -> vm.player.playClicked(tracks, tracks[index], index) },
+                onPlay = { index, track -> vm.player.playClicked(tracks, track, index) },
                 onToggleFavorite = { vm.store.toggleFavorite(it) },
             )
         }
@@ -351,13 +351,13 @@ private fun BirthdayChips(
         options.forEachIndexed { i, label ->
             val active = i == selected
             Box(
-                Modifier.clip(RoundedCornerShape(999.dp))
+                Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                     .background(if (active) c.ink else c.inset)
                     .flymeClickable(label, selected = active) { onSelect(i) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text(
-                    label, fontSize = 14.sp, lineHeight = 18.sp,
+                    label, style = FlymeType.body,
                     fontWeight = if (active) FontWeight.SemiBold
                     else FontWeight.Medium,
                     color = if (active) {
@@ -391,7 +391,7 @@ fun BirthdayHomeCard(vm: AppViewModel, onOpen: () -> Unit) {
         Column(Modifier.padding(18.dp)) {
             Text(
                 if (isToday) "生日快乐" else "生日快到了",
-                fontSize = 22.sp, lineHeight = 28.sp,
+                style = FlymeType.titleLarge,
                 fontWeight = FontWeight.Bold, color = c.ink,
             )
             Spacer(Modifier.height(6.dp))
@@ -401,12 +401,12 @@ fun BirthdayHomeCard(vm: AppViewModel, onOpen: () -> Unit) {
                 } else {
                     "还有 $daysUntil 天就是你的生日，专属歌单可以先预览。"
                 },
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(10.dp))
             Text(
                 if (isToday) "打开生日歌单 ›" else "预览歌单 ›",
-                fontSize = 14.sp, lineHeight = 18.sp,
+                style = FlymeType.body,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
             )
         }

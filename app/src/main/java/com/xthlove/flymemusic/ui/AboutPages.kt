@@ -24,26 +24,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 关于与合规体系：关于 / 隐私政策 / 用户协议 / 开源许可 /
  * 权限与数据清单 / 使用注意事项 / 致谢。
- * 内容与本 App 实际行为一致：无账号、无广告追踪、数据存本机，
+ * 内容与本 App 实际行为一致：账号可选（不登录不上云）、无广告追踪、数据默认存本机，
  * 音源为聚合解析、版权归各平台与权利人。
  * 设计语言与四页一致：空气底、近白 26 圆角分组卡、发丝线、墨色。
  */
 
-private const val POLICY_VERSION = "v1.0"
-private const val POLICY_DATE = "2026 年 12 月 16 日"
+private const val POLICY_VERSION = "v1.3"
+private const val POLICY_DATE = "2026 年 12 月 19 日"
 private const val CONTACT_EMAIL = "2678049088@qq.com"
 private const val GITHUB_URL = "https://github.com/XTH-LOVE/FlymeMusic-Android"
 private const val OFFICIAL_SITE_URL = "https://flyme-music-android.pages.dev"
 
-private fun appVersion(context: android.content.Context): String = try {
+/** 当前版本号：动态读安装包 versionName，读不到如实显示「未知」。 */
+internal fun appVersion(context: android.content.Context): String = try {
     @Suppress("DEPRECATION")
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.1.5"
-} catch (e: Exception) { "0.1.5" }
+    context.packageManager.getPackageInfo(context.packageName, 0)
+        .versionName?.takeIf { it.isNotBlank() } ?: "未知"
+} catch (e: Exception) { "未知" }
 
 private fun openUrl(context: android.content.Context, url: String) {
     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -73,10 +77,10 @@ private fun DocHeader(title: String, subtitle: String) {
     val c = LocalFlyme.current
     FlymeCard(Modifier.fillMaxWidth(), radius = 28) {
         Column(Modifier.padding(24.dp)) {
-            Text(title, fontSize = 24.sp, lineHeight = 31.sp,
+            Text(title, style = FlymeType.stat,
                 fontWeight = FontWeight.Bold, color = c.ink)
             Spacer(Modifier.height(8.dp))
-            Text(subtitle, fontSize = 14.sp, lineHeight = 21.sp, color = c.ink2)
+            Text(subtitle, style = FlymeType.bodySmall, color = c.ink2)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetaChip("版本 $POLICY_VERSION")
@@ -90,10 +94,10 @@ private fun DocHeader(title: String, subtitle: String) {
 private fun MetaChip(text: String) {
     val c = LocalFlyme.current
     Box(
-        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        Text(text, fontSize = 12.sp, lineHeight = 16.sp,
+        Text(text, style = FlymeType.micro,
             fontWeight = FontWeight.SemiBold, color = c.ink2)
     }
 }
@@ -104,18 +108,18 @@ private fun Chapter(title: String, body: List<String>) {
     val c = LocalFlyme.current
     FlymeCard(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Column(Modifier.padding(20.dp)) {
-            Text(title, fontSize = 17.sp, lineHeight = 22.sp,
+            Text(title, style = FlymeType.cardTitle,
                 fontWeight = FontWeight.SemiBold, color = c.ink)
             body.forEach { para ->
                 Spacer(Modifier.height(10.dp))
                 if (para.startsWith("· ")) {
                     Row {
-                        Text("·", fontSize = 15.sp, lineHeight = 23.sp, color = c.ink3)
+                        Text("·", style = FlymeType.body, color = c.ink3)
                         Spacer(Modifier.width(8.dp))
-                        Text(para.drop(2), fontSize = 15.sp, lineHeight = 23.sp, color = c.ink2)
+                        Text(para.drop(2), style = FlymeType.body, color = c.ink2)
                     }
                 } else {
-                    Text(para, fontSize = 15.sp, lineHeight = 23.sp, color = c.ink2)
+                    Text(para, style = FlymeType.body, color = c.ink2)
                 }
             }
         }
@@ -139,9 +143,9 @@ private fun InfoRow(label: String, value: String) {
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink2,
+        Text(label, style = FlymeType.body, color = c.ink2,
             modifier = Modifier.weight(1f))
-        Text(value, fontSize = 15.sp, lineHeight = 20.sp,
+        Text(value, style = FlymeType.body,
             fontWeight = FontWeight.SemiBold, color = c.ink)
     }
 }
@@ -164,24 +168,25 @@ fun AboutPage(vm: AppViewModel) {
                     Modifier.fillMaxWidth().padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        Modifier.size(84.dp).clip(RoundedCornerShape(24.dp)).background(c.ink),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("♪", fontSize = 40.sp, lineHeight = 51.sp,
-                            color = if (c.dark) Color(0xFF111114) else Color.White)
-                    }
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(
+                            com.xthlove.flymemusic.R.drawable.splash_icon,
+                        ),
+                        contentDescription = "Flyme Music 图标",
+                        modifier = Modifier.size(84.dp),
+                    )
                     Spacer(Modifier.height(16.dp))
-                    Text("Flyme Music", fontSize = 24.sp, lineHeight = 31.sp,
+                    Text("Flyme Music", style = FlymeType.stat,
                         fontWeight = FontWeight.Bold, color = c.ink)
                     Spacer(Modifier.height(4.dp))
-                    Text("原生版 $version", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text("原生版 $version", style = FlymeType.bodySmall, color = c.ink2)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         "一款简洁、优雅的音乐播放器。聚合多平台音源，歌曲直达" +
                             "平台 CDN 播放；AI 助手帮你找歌、建歌单、读懂歌词。" +
-                            "没有账号，没有广告，你的收藏与记录只保存在这台手机里。",
-                        fontSize = 14.sp, lineHeight = 22.sp, color = c.ink2,
+                            "没有广告；账号可选，不登录时收藏与记录只保存在这台手机里，" +
+                            "登录后可跨设备同步。",
+                        style = FlymeType.bodySmall, color = c.ink2,
                     )
                 }
             }
@@ -212,14 +217,14 @@ fun AboutPage(vm: AppViewModel) {
                         verticalAlignment = Alignment.Top,
                     ) {
                         Box(
-                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.inset),
+                            Modifier.size(40.dp).clip(RoundedCornerShape(FlymeTokens.radiusCover)).background(c.inset),
                             contentAlignment = Alignment.Center,
                         ) { Icon(icon, null, tint = c.ink, modifier = Modifier.size(20.dp)) }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(pair.first, fontSize = 16.sp, lineHeight = 20.sp,
+                            Text(pair.first, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink)
-                            Text(pair.second, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                            Text(pair.second, style = FlymeType.caption, color = c.ink2)
                         }
                     }
                     if (i < features.lastIndex) Hairline(68)
@@ -299,7 +304,7 @@ fun AboutPage(vm: AppViewModel) {
             Text(
                 "Flyme Music 由独立开发者 XTH-LOVE 开发与维护。\n" +
                     "歌曲版权归各音乐平台及权利人所有。",
-                fontSize = 12.sp, lineHeight = 18.sp, color = c.ink3,
+                style = FlymeType.micro, color = c.ink3,
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
@@ -315,9 +320,11 @@ fun PrivacyPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
         item {
             DocHeader(
                 "Flyme Music 隐私政策",
-                "我们重视你的隐私。Flyme Music 没有账号系统、没有广告、" +
-                    "没有第三方追踪 SDK。你的收藏、歌单、播放记录与 AI 对话" +
-                    "默认只保存在这台手机里，不会上传到我们的服务器。" +
+                "我们重视你的隐私。Flyme Music 没有广告、" +
+                    "没有第三方追踪 SDK。账号是可选的：不登录时你的收藏、" +
+                    "歌单、播放记录与 AI 对话只保存在这台手机里；" +
+                    "只有你主动登录（用户名+密码、邮箱登录链接或验证码）并开启同步后，" +
+                    "收藏、歌单、统计、设置与主题才会同步到云端。" +
                     "本政策说明应用处理了哪些数据、为什么处理、以及你如何掌控它们。",
             )
         }
@@ -329,15 +336,21 @@ fun PrivacyPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 "· 搜索历史：最近的搜索关键词，用于快速再次搜索；可随时清空。",
                 "· AI 对话记录：与 AI 助手的对话保存在本机，最多保留 50 个对话，可逐个删除或一键清空。",
                 "· 应用设置：主题、音质、均衡器、助手性格等偏好设置。",
+                "· 账号资料（仅登录后）：邮箱、昵称与头像（链接，或本地选图后上传的头像图片），以及同步用的收藏、歌单、播放统计、普通设置与主题；登录会话经 Android Keystore 加密保存在本机，不进入备份文件。本地选图头像先存本机，云端头像存储准备好时才上传同步；密钥、服务器地址、AI 对话与其余本机文件不会同步上云。",
                 "· 模型 API Key：你自行填写的 AI 服务商密钥，经 Android Keystore 硬件级加密（AES-GCM）后保存在本机，不以明文存储，不进入备份文件，也不会发送给除你所配置服务商以外的任何一方。",
                 "· 缓存文件：歌曲封面、歌词与接口响应的临时缓存，用于加快加载，可在存储管理中清理。",
+                "· 天气城市与坐标：使用天气电台时，最近一次的城市名与粗略定位坐标保存在本机，用于下次打开直接刷新天气；可在系统设置中撤销定位权限，手动选择的城市同样只存本机。",
+                "· 听歌足迹：仅保存城市名、地区名、记录次数与最近听的歌；定位坐标只在内存中反查城市名，查完即弃，不落盘、不上传。",
+                "· 离线下载文件：你主动下载的歌曲保存在手机公共音乐目录 Music/FlymeMusic（文件夹名可在下载页修改），封面与歌词分别保存在 Pictures、Download 下的同名文件夹。公共目录文件在文件管理器中可见，其他应用也可能访问；应用私有目录里另有一份供离线播放的副本。",
+                "· 听歌识曲录音：录音以 WAV 文件暂存在应用缓存目录（recognize.wav），可试听或另存到你选择的位置；清理缓存或卸载应用会删除该暂存文件。",
             ))
         }
         item {
             Chapter("二、我们不收集的信息", listOf(
-                "· 不收集账号信息：应用没有注册与登录功能，不要求手机号、邮箱或任何身份信息。",
+                "· 账号完全可选：不要求手机号；只有你主动使用账号同步/社区时才需要登录（用户名+密码、邮箱登录链接或邮箱验证码），不登录不收集任何账号信息，本地功能全部可用。",
                 "· 不收集设备标识：不读取 IMEI、Android ID、MAC 地址等设备唯一标识，不做设备指纹。",
-                "· 不收集位置信息：不申请定位权限，不记录你的地理位置。",
+                "· 不收集精确位置：只申请粗略定位（ACCESS_COARSE_LOCATION），不申请精确位置（ACCESS_FINE_LOCATION）；定位仅在你使用天气电台或听歌足迹时按需获取，不后台持续定位。天气坐标的去向见第三章，足迹坐标不落盘、不上传。",
+                "· 不后台录音：麦克风仅在你点击语音输入、哼唱或听歌识曲后使用，录音去向见第三章。",
                 "· 不收集通讯录与相册：仅在你主动使用本地音乐或为 AI 助手选择图片时，按你的选择读取相应文件。",
                 "· 没有广告与追踪：未集成任何广告 SDK、统计分析 SDK 或跨应用追踪组件，不出售、不共享你的个人数据。",
             ))
@@ -347,29 +360,47 @@ fun PrivacyPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 "为实现搜索与播放，应用会向以下服务发起网络请求。请求内容仅限于完成对应功能所必需的信息（如搜索关键词、歌曲 ID），不附带你的收藏、历史等本地数据：",
                 "· 音乐平台接口：网易云音乐、QQ 音乐、Joox、酷狗、酷我、咪咕、汽水音乐、Bilibili、5sing 等平台的公开接口，用于搜索、歌单、榜单与歌词。音频流由你的设备直接从各平台 CDN 拉取。",
                 "· 聚合解析接口：GD Studio 音乐聚合接口与 Meting 兼容接口，用于解析播放链接、歌词与封面。应用会按可用性在多个接口间自动切换。",
-                "· 内嵌音乐服务：应用内嵌的开源音乐服务组件在本机 127.0.0.1 运行，仅与上述音乐平台通信，不对外提供服务。",
+                "· 内嵌音乐服务：应用内嵌的开源音乐服务组件按需在本机 127.0.0.1 随机端口运行、闲置自动停机，仅与上述音乐平台通信，不对外提供服务；同机其他应用在它运行期间理论上可探测本机回环端口，这是该组件暂无鉴权接口的已知残留，已用按需启动缩小窗口。",
                 "· AI 助手服务：使用内置云端通道时，你的对话内容会发送至 Flyme Music 云端接口以生成回复；使用自备模型时，对话直接发送至你所配置的服务商（如通义千问、DeepSeek、OpenAI 兼容服务或本地 Ollama），其数据处理遵循该服务商的隐私政策。对话中可能包含当前播放歌曲信息，以便助手理解上下文；音乐画像功能可在设置中关闭，关闭后不再引用你的听歌历史。",
+                "· 天气服务（Open-Meteo）：使用天气电台时，粗略定位坐标（或你手动选择的城市坐标）会发送至 Open-Meteo（api.open-meteo.com）查询当前天气，手动搜城市时关键词会发送至其地理编码服务。Open-Meteo 免注册，请求不附带账号信息。",
+                "· 听歌识曲（AudD）：仅当你填写了自己的 AudD api_token 并点击「开始识别」时，暂存的 WAV 录音与该 token 才会上传至 AudD（api.audd.io）进行识别；不填 token 或不点击识别，录音不会上传。AudD token 只保存在本机，不进入备份文件。",
+                "· 一起听（Supabase）：使用一起听时，你的昵称、房间播放状态（当前歌曲与进度）、点歌队列与聊天内容会经 Supabase Realtime 同步给同房间成员；不使用一起听则不会发起此类连接。私密房只凭 6 位口令加入、不进大厅；你把房间设为公开时，房名、房主昵称、人数与正在播放的歌曲会发布到一起听大厅，其他用户可见并可点入，关闭公开或退出房间后大厅行随心跳过期消失。",
+                "· 歌单社区（Supabase，仅登录后）：你主动发布到社区的歌单（名称、简介、曲目）、点赞、评论与关注关系保存在云端并对其他登录用户公开可见；未发布的本地歌单不会上传社区。删除账号会一并删除你的社区歌单、评论、点赞与关注。",
+                "· 创意工坊（Supabase）：你主动投稿的主题配色或 LX 脚本正文、标题、简介与昵称保存在云端并公开可见，任何人可凭分享码安装；未投稿的本地主题/脚本不会上传。登录用户安装工坊投稿时会记录一条安装计数（同一人只算一次），未登录安装不记录。可在工坊「我的投稿」删除自己的投稿。",
+                "· LX 第三方音源（你导入的脚本）：脚本在隔离沙箱中运行，只能通过宿主通道联网；宿主只允许 http/https 公网地址，拦截本机/内网/保留地址并校验域名解析结果。脚本会向其配置的服务发送搜索关键词、歌曲 ID 等请求，脚本本身是第三方代码，其数据处理不受本应用控制，只导入你信任的来源；App 不内置任何 LX 来源。",
+                "· 明文 http 残留：个别平台 CDN 播放直链、你自配的局域网音乐服务、LX 脚本与部分播客源可能只有 http，相关公开内容请求可能明文传输（同网络他人理论上可见请求内容）；登录凭据、令牌与带凭据的请求只走 https 或局域网地址，公网明文会被拒绝。",
+                "· 账号云同步（Supabase，仅登录后）：登录由 Supabase Auth 校验（用户名+密码、邮箱登录链接或邮箱验证码；登录链接与本机发起记录绑定，他人发来的链接无法把你登进别人的账号）；收藏、歌单、播放统计、普通设置、主题、昵称与头像链接保存在 Supabase 数据库中，本地选图头像在云端头像存储准备好时上传到 Supabase 存储；数据库访问规则限定为仅本人账号可读写，头像图片链接可公开打开。退出登录只清本机会话、不删除云端数据；不登录则不会发起账号同步连接。",
                 "· 检查更新：向 Flyme Music 官方站点查询最新版本号，不附带个人数据。",
                 "上述第三方服务可能记录其服务器日志（如 IP 地址、请求时间），该等处理由各服务方按其自身政策进行，不受本应用控制。",
             ))
         }
         item {
             Chapter("四、权限用途说明", listOf(
-                "应用仅申请实现功能所必需的权限，逐项说明如下，详情与关闭影响见「权限与数据清单」：",
-                "· 网络访问：搜索、播放、歌词与 AI 对话所必需。",
-                "· 通知：显示播放控制通知（播放/暂停、切歌），不推送营销内容。",
-                "· 前台服务（媒体播放）：后台播放与锁屏控制所必需。",
-                "· 读取音频文件：扫描本地音乐时使用，仅在你使用本地音乐功能时申请。",
-                "· 麦克风：AI 助手语音输入时使用，仅在你点击语音按钮后录音识别，不后台录音、不保存录音文件。",
+                "应用在 AndroidManifest 中共声明 19 项权限（不含精确位置），逐项用途与关闭影响见「权限与数据清单」，要点如下：",
+                "· 网络与网络状态（INTERNET、ACCESS_NETWORK_STATE）：搜索、播放、歌词、AI 对话、天气与检查更新；网络状态用于判断是否 WiFi（仅 WiFi 下载）。",
+                "· 通知与前台服务（POST_NOTIFICATIONS、FOREGROUND_SERVICE 及媒体播放/数据同步/特殊用途三类）：播放控制通知、后台播放、离线下载保活与桌面歌词悬浮窗保活，不推送营销内容。",
+                "· 读取音频文件（READ_MEDIA_AUDIO）：扫描并播放设备中的本地音乐，仅在使用本地音乐功能时申请。",
+                "· 麦克风（RECORD_AUDIO）：AI 语音输入、哼唱找歌与听歌识曲，仅点击后录音，不后台录音；识曲录音暂存为 WAV，上传条件见第三章。",
+                "· 粗略定位（ACCESS_COARSE_LOCATION）：天气电台查天气、听歌足迹反查城市名；拒绝后可手动选城市。",
+                "· 悬浮窗（SYSTEM_ALERT_WINDOW）：桌面歌词悬浮窗，须你在系统设置中手动授予，应用无法代开。",
+                "· 运动识别（ACTIVITY_RECOGNITION）：跑步场景的步频检测，仅在该功能中使用。",
+                "· 身体传感器（BODY_SENSORS）：跑步场景读取设备心率传感器（若有）按心率选歌，仅在该页打开时读取，不记录不上传；也可手动输入心率。",
+                "· 设置壁纸（SET_WALLPAPER）：把歌词海报一键设为桌面/锁屏壁纸。",
+                "· 震动（VIBRATE）：专注阶段结束等触觉提示。",
+                "· 安装应用（REQUEST_INSTALL_PACKAGES）：自更新下载新版 APK 后拉起系统安装，须你在系统设置中允许，安装前系统会再次确认。",
+                "· 生物识别（USE_BIOMETRIC）：应用锁的指纹/面容解锁，生物特征由系统校验，应用不读取也不保存生物特征数据。",
+                "· 精确闹钟与开机广播（SCHEDULE_EXACT_ALARM、RECEIVE_BOOT_COMPLETED）：自动化任务（起床电台/睡眠暂停/下载清理/新歌检查）到点执行与开机后恢复排程；四项默认全关、逐项开启，精确闹钟须你在系统设置授予，未授时任务可能延迟。",
             ))
         }
         item {
             Chapter("五、数据存储与删除", listOf(
-                "所有本地数据保存在应用私有目录，其他应用无法访问。你可以通过以下方式删除数据：",
+                "收藏、歌单、历史、设置与 AI 对话等数据保存在应用私有目录，其他应用无法访问；例外是离线下载的歌曲、封面与歌词保存在手机公共目录（Music/FlymeMusic 等），文件管理器可见、其他应用可能访问。你可以通过以下方式删除数据：",
                 "· 在「权限与数据清单」中逐项清理收藏、历史、统计、搜索记录、AI 对话与缓存；",
-                "· 在系统设置中清除应用数据，将删除全部本地数据与设置；",
-                "· 卸载应用将删除其全部本地数据，包括加密保存的 API Key。",
-                "应用支持将收藏、歌单与设置导出为 JSON 备份文件（不含 API Key），备份文件的保管由你自行负责。",
+                "· 在系统设置中清除应用数据，将删除私有目录全部数据与设置（公共目录下载文件保留）；",
+                "· 卸载应用将删除其私有目录全部数据，包括加密保存的 API Key 与识曲暂存录音；公共目录 Music/FlymeMusic 等处的下载文件不会随卸载删除，如需删除请在文件管理器中手动处理，或先在下载页删除已下载歌曲。",
+                "· 在下载页删除已下载歌曲会同时删除私有副本与公共目录副本。",
+                "账号云端数据：退出登录不会删除云端收藏、歌单与统计，重新登录可继续同步；如需彻底删除，在账号页点「删除账号」即可删除云端账号本身及同步、社区与头像数据（本地收藏歌单保留）。若服务端删除接口尚未部署，应用会先删云端数据行并如实提示账号本身待管理员处理，绝不假报已注销。",
+                "应用支持将收藏、歌单与普通设置导出为 JSON 备份文件（白名单导出：不含 API Key、服务器地址、同意记录、应用锁、访客与隐私标记等敏感配置）；恢复时只导入认识的普通设置，未知与敏感键跳过并保留本机现有值，任一步失败整份回滚。Android 系统自动备份已关闭（会话与设置不进系统云备份），换机请用 App 内备份。备份文件的保管由你自行负责。",
             ))
         }
         item {
@@ -378,6 +409,10 @@ fun PrivacyPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 "· GD Studio、Meting 兼容接口（api.qijieya.cn）：播放链接聚合解析。",
                 "· go-music-api（开源组件，内嵌运行）：多平台音乐接口聚合，详见「开源许可」。",
                 "· AI 模型服务商：由你自行配置，或使用 Flyme Music 内置云端通道。",
+                "· Open-Meteo：天气与城市地理编码服务（天气电台）。",
+                "· AudD：听歌识曲识别服务（仅在你填写 token 并点击识别时上传录音）。",
+                "· Supabase：一起听实时同步与公开大厅（仅在使用一起听时连接）、可选账号的登录与云同步、歌单社区（仅在你登录并使用时连接）。",
+                "· 你导入的 LX 音源脚本所请求的服务：由脚本配置决定，见第三章。",
                 "我们不对第三方服务的可用性与数据处理承担责任，建议你查阅其各自的隐私政策。",
             ))
         }
@@ -423,7 +458,7 @@ fun TermsPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
         item {
             Chapter("一、服务说明", listOf(
                 "Flyme Music 是一款音乐播放工具，提供多平台音乐搜索与播放、歌单管理、歌词展示、" +
-                    "听歌统计、本地音乐播放与 AI 音乐助手等功能。应用本身不生产、不存储音乐内容，" +
+                    "听歌统计、本地音乐播放与 AI 音乐助手等功能。应用本身不生产音乐内容（离线下载是你主动把歌曲保存在自己设备上），" +
                     "歌曲的搜索结果、播放链接与歌词均来自各音乐平台及聚合解析接口，音频由你的设备" +
                     "直接从各平台 CDN 获取。",
                 "应用为个人开发者的免费作品，不提供任何形式的付费会员或增值服务；" +
@@ -433,7 +468,7 @@ fun TermsPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
         item {
             Chapter("二、音源与版权声明", listOf(
                 "· 本应用展示与播放的歌曲、歌词、封面、歌手与专辑信息，其著作权及相关权利归各音乐平台、唱片公司、词曲作者等权利人所有。",
-                "· 本应用仅提供聚合检索与解析工具，不对音乐内容进行复制、存储、转码或再分发，不主张任何音乐内容的权利。",
+                "· 本应用仅提供聚合检索与解析工具；除你主动使用离线下载、把歌曲文件保存在自己设备上供个人聆听外，不对音乐内容进行复制、存储、转码或再分发，不主张任何音乐内容的权利。离线下载文件保存在手机公共目录 Music/FlymeMusic，请勿传播。",
                 "· 你应通过合法途径使用音乐内容，遵守各音乐平台的服务条款；因使用本应用播放内容产生的版权问题，由使用者自行承担。",
                 "· 如你是权利人，认为本应用的聚合方式侵害了你的合法权益，请通过 $CONTACT_EMAIL 联系我们并提供权属证明，我们将及时核查并处理，包括调整或移除相关聚合渠道。",
             ))
@@ -444,7 +479,9 @@ fun TermsPage(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 "· 利用本应用批量抓取、下载或传播受版权保护的音乐内容，或将其用于商业用途；",
                 "· 对应用进行反向工程以绕过版权保护措施，或将内嵌组件用于对外提供音乐解析服务；",
                 "· 利用 AI 助手生成违法、侵权或侵害他人权益的内容；",
-                "· 干扰、破坏应用或第三方接口的正常运行，包括高频恶意请求。",
+                "· 干扰、破坏应用或第三方接口的正常运行，包括高频恶意请求；",
+                "· 在歌单社区、一起听聊天等公开区域发布违法、侵权或侵害他人权益的内容；你发布到社区的歌单、评论与公开房间信息对其他用户可见，请勿包含个人敏感信息；",
+                "· 导入来路不明的 LX 音源脚本并将其用于绕过版权保护或探测他人网络；脚本的合法性与安全性由导入者自行负责。",
                 "因违反上述规范产生的后果由你自行承担；我们有权在必要时限制或停止相关功能。",
             ))
         }
@@ -490,10 +527,10 @@ private val LICENSES = listOf(
         "内嵌多平台音乐服务组件（gomobile 编译）",
         "本应用内嵌了 go-music-api 及其底层库 music-lib（作者 guohuiyuan），" +
             "以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）授权。" +
-            "依据 AGPL-3.0，你有权获取本应用中该组件的对应源代码（含移动端封装修改），" +
-            "源代码可通过 GitHub 仓库 github.com/guohuiyuan/go-music-api 及" +
-            "本应用仓库 github.com/XTH-LOVE/FlymeMusic-Android 获取；" +
-            "如需完整对应源码，也可通过 $CONTACT_EMAIL 索取。" +
+            "依据 AGPL-3.0，你有权获取本应用中该组件的对应源代码（含移动端封装修改）。" +
+            "获取方式与当前补齐状态见本应用仓库的 docs/AGPL_CORRESPONDING_SOURCE.md" +
+            "（github.com/XTH-LOVE/FlymeMusic-Android）；" +
+            "也可通过 $CONTACT_EMAIL 索取，注明 App 版本。" +
             "该组件按「现状」提供，不附带任何担保。",
     ),
     LicenseItem(
@@ -530,9 +567,10 @@ private val LICENSES = listOf(
             "你可以自由使用、复制、修改与分发，须保留版权与许可声明；按「现状」提供，不附带担保。",
     ),
     LicenseItem(
-        "ZXing", "Apache-2.0",
-        "二维码编解码库",
-        "Copyright ZXing Authors. Licensed under the Apache License, Version 2.0. " +
+        "AndroidX Palette", "Apache-2.0",
+        "封面取色量化库（Google）",
+        "Copyright The Android Open Source Project. " +
+            "Licensed under the Apache License, Version 2.0. " +
             "你可以自由使用、复制、修改与分发，须保留版权与许可声明；按「现状」提供，不附带担保。",
     ),
     LicenseItem(
@@ -540,6 +578,17 @@ private val LICENSES = listOf(
         "图标字体与矢量图标（Google）",
         "Copyright Google LLC. Licensed under the Apache License, Version 2.0. " +
             "你可以自由使用、复制、修改与分发，须保留版权与许可声明；按「现状」提供，不附带担保。",
+    ),
+    LicenseItem(
+        "dsh-Go 主题配色", "MIT",
+        "六套配色、五套主题包与 OKLCH 推导算法（主题系统）",
+        "Copyright 2026 CikeSeven. " +
+            "本应用主题系统的六套配色（雾蓝/黛青/暮紫/松石/琥珀/石墨）、" +
+            "五套主题包（纸墨书卷/竹韵青瓷/极夜终端/落樱手账/琥珀咖啡馆）" +
+            "的配色数值、中性色阶与 OKLCH 推导/对比度守卫算法移植自 " +
+            "dsh-Go（ccch1mneyyy/dsh-Go），以 MIT 许可证授权：" +
+            "你可以自由使用、复制、修改与分发，须保留版权与许可声明；" +
+            "按「现状」提供，不附带担保。本应用未使用其品牌、吉祥物与 Logo。",
     ),
     LicenseItem(
         "Go 语言与标准库", "BSD-3-Clause",
@@ -567,7 +616,7 @@ fun LicensesPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth(), onClick = { selected = agpl }) {
                 Column(Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(agpl.name, fontSize = 17.sp, lineHeight = 22.sp,
+                        Text(agpl.name, style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                             modifier = Modifier.weight(1f))
                         MetaChip(agpl.license)
@@ -576,7 +625,7 @@ fun LicensesPage(vm: AppViewModel) {
                     Text(
                         "本应用内嵌的音乐服务组件以 AGPL-3.0 授权。依据该许可证，" +
                             "你有权获取其对应源代码（含移动端封装修改），获取方式见许可摘要。",
-                        fontSize = 14.sp, lineHeight = 21.sp, color = c.ink2,
+                        style = FlymeType.bodySmall, color = c.ink2,
                     )
                 }
             }
@@ -586,18 +635,18 @@ fun LicensesPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 LICENSES.forEachIndexed { i, item ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { selected = item }
+                        Modifier.fillMaxWidth().flymeClickable("查看 ${item.name} 许可") { selected = item }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(item.name, fontSize = 16.sp, lineHeight = 20.sp,
+                            Text(item.name, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink)
-                            Text(item.desc, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                            Text(item.desc, style = FlymeType.caption, color = c.ink2)
                         }
                         MetaChip(item.license)
                         Spacer(Modifier.width(6.dp))
-                        Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+                        Text("›", style = FlymeType.titleLarge, color = c.ink3)
                     }
                     if (i < LICENSES.lastIndex) Hairline()
                 }
@@ -614,7 +663,7 @@ fun LicensesPage(vm: AppViewModel) {
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text("${item.name} · ${item.license}") },
-            text = { Text(item.summary, fontSize = 14.sp, lineHeight = 21.sp) },
+            text = { Text(item.summary, style = FlymeType.bodySmall) },
             confirmButton = {
                 TextButton(onClick = { selected = null }) { Text("知道了") }
             },
@@ -629,16 +678,50 @@ private data class PermItem(
 )
 
 private val PERMISSIONS = listOf(
-    PermItem("网络访问", "搜索、播放、歌词、AI 对话与检查更新", "必须",
-        "关闭后仅可播放本地音乐"),
-    PermItem("通知", "播放控制通知（播放/暂停、切歌）", "可选",
+    PermItem("网络访问（INTERNET）", "搜索、播放、歌词、AI 对话、天气与检查更新", "必须",
+        "关闭后仅可播放本地音乐与已下载歌曲"),
+    PermItem("网络状态（ACCESS_NETWORK_STATE）", "判断当前是否 WiFi（仅 WiFi 下载）", "必须",
+        "系统级普通权限，不读取流量内容"),
+    PermItem("通知（POST_NOTIFICATIONS）", "播放控制与下载进度通知", "可选",
         "关闭后通知栏无播放控制，不影响播放"),
-    PermItem("前台服务（媒体播放）", "后台播放与锁屏控制", "必须",
-        "系统级权限，后台播放所必需"),
-    PermItem("读取音频文件", "扫描并播放设备中的本地音乐", "可选",
+    PermItem("前台服务（FOREGROUND_SERVICE）", "后台播放、下载与悬浮歌词保活的基础权限", "必须",
+        "系统级权限，后台运行所必需"),
+    PermItem("前台服务·媒体播放（FOREGROUND_SERVICE_MEDIA_PLAYBACK）",
+        "后台播放与锁屏控制", "必须", "系统级权限，后台播放所必需"),
+    PermItem("前台服务·数据同步（FOREGROUND_SERVICE_DATA_SYNC）",
+        "离线下载保活与进度通知", "必须", "系统级权限，切后台下载不中断所必需"),
+    PermItem("前台服务·特殊用途（FOREGROUND_SERVICE_SPECIAL_USE）",
+        "桌面歌词悬浮窗保活", "可选", "不用桌面歌词时不会启动该服务"),
+    PermItem("读取音频文件（READ_MEDIA_AUDIO）", "扫描并播放设备中的本地音乐", "可选",
         "关闭后本地音乐不可用，在线功能不受影响"),
-    PermItem("麦克风", "AI 助手语音输入", "可选",
-        "关闭后不能语音输入，可打字交流；不后台录音"),
+    PermItem("麦克风（RECORD_AUDIO）",
+        "AI 语音输入、哼唱找歌、听歌识曲；识曲录音暂存 WAV，填 AudD token 并点识别才上传",
+        "可选", "关闭后不能语音/哼唱/识曲，可打字交流；不后台录音"),
+    PermItem("粗略定位（ACCESS_COARSE_LOCATION）",
+        "天气电台查天气（坐标发 Open-Meteo）、听歌足迹反查城市名；不申请精确位置",
+        "可选", "关闭后手动选城市，足迹可手动记录，不影响听歌"),
+    PermItem("悬浮窗（SYSTEM_ALERT_WINDOW）", "桌面歌词悬浮窗，须在系统设置手动授予", "可选",
+        "关闭后无桌面歌词，锁屏与通知栏歌词不受影响"),
+    PermItem("运动识别（ACTIVITY_RECOGNITION）", "跑步场景步频检测", "可选",
+        "关闭后跑步场景无法测步频，其他功能不受影响"),
+    PermItem("身体传感器（BODY_SENSORS）", "跑步场景心率传感器实测（设备有该传感器时）", "可选",
+        "关闭后心率改为手动输入，其他功能不受影响"),
+    PermItem("设置壁纸（SET_WALLPAPER）", "歌词海报一键设为桌面/锁屏壁纸", "可选",
+        "系统级普通权限，仅在你点设置壁纸时使用"),
+    PermItem("震动（VIBRATE）", "专注阶段结束等触觉提示", "可选",
+        "系统级普通权限，可在功能设置中关闭提示"),
+    PermItem("安装应用（REQUEST_INSTALL_PACKAGES）",
+        "自更新下载新版 APK 后拉起系统安装，须在系统设置允许", "可选",
+        "关闭后需手动下载安装新版，不影响使用"),
+    PermItem("生物识别（USE_BIOMETRIC）",
+        "应用锁指纹/面容解锁，生物特征由系统校验、应用不保存", "可选",
+        "关闭后应用锁只用 PIN 解锁"),
+    PermItem("精确闹钟（SCHEDULE_EXACT_ALARM）",
+        "自动化任务准时执行（起床电台等），须在系统设置授予", "可选",
+        "未授时自动化任务可能被系统延迟几分钟"),
+    PermItem("开机广播（RECEIVE_BOOT_COMPLETED）",
+        "开机后恢复自动化任务排程", "可选",
+        "系统级普通权限，只做重排闹钟"),
 )
 
 @Composable
@@ -652,14 +735,18 @@ fun PermissionsDataPage(vm: AppViewModel) {
     val saved by vm.store.savedPlaylists.collectAsState()
     val searchHistory by vm.store.searchHistory.collectAsState()
     val conversations by vm.ai.aiStore.conversations.collectAsState()
-    var cacheBytes by remember { mutableLongStateOf(dirSize(context.cacheDir)) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { dirSize(context.cacheDir) }
+    }
     var confirmClear by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     DocScaffold(vm, "权限与数据清单") {
         item {
             DocHeader(
                 "权限与数据清单",
-                "应用申请的每一项权限、保存在本机的每一类数据，都在这里" +
+                "应用在清单中声明的 19 项权限、保存在本机的每一类数据，都在这里" +
                     "逐项列明。你可以随时清理本地数据，清理后不可恢复。",
             )
         }
@@ -669,14 +756,14 @@ fun PermissionsDataPage(vm: AppViewModel) {
                 PERMISSIONS.forEachIndexed { i, p ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(p.name, fontSize = 16.sp, lineHeight = 20.sp,
+                            Text(p.name, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 modifier = Modifier.weight(1f))
                             MetaChip(p.required)
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("用途：${p.purpose}", fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
-                        Text("关闭影响：${p.impact}", fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                        Text("用途：${p.purpose}", style = FlymeType.caption, color = c.ink2)
+                        Text("关闭影响：${p.impact}", style = FlymeType.caption, color = c.ink2)
                     }
                     if (i < PERMISSIONS.lastIndex) Hairline()
                 }
@@ -710,9 +797,13 @@ fun PermissionsDataPage(vm: AppViewModel) {
         item {
             FlymeCard(Modifier.fillMaxWidth()) {
                 EntryRow(Icons.Outlined.CleaningServices, "清理缓存", "封面、歌词与接口缓存，不影响收藏") {
-                    context.cacheDir.deleteRecursively()
-                    cacheBytes = dirSize(context.cacheDir)
-                    vm.toast("缓存已清理")
+                    scope.launch {
+                        cacheBytes = withContext(Dispatchers.IO) {
+                            context.cacheDir.deleteRecursively()
+                            dirSize(context.cacheDir)
+                        }
+                        vm.toast("缓存已清理")
+                    }
                 }
                 Hairline(68)
                 EntryRow(Icons.Outlined.Schedule, "清空播放历史", "最近播放列表，统计数据保留") {
@@ -757,8 +848,8 @@ fun PermissionsDataPage(vm: AppViewModel) {
         }
         item {
             Chapter("说明", listOf(
-                "以上数据均保存在应用私有目录，其他应用无法访问。" +
-                    "在系统设置中清除应用数据或卸载应用，将删除全部本地数据。" +
+                "以上数据保存在应用私有目录，其他应用无法访问；离线下载的歌曲在公共目录 Music/FlymeMusic，不在此清单内。" +
+                    "在系统设置中清除应用数据或卸载应用，将删除私有目录全部数据，公共目录下载文件需手动删除。" +
                     "建议在清理收藏与歌单前，先在「存储管理」中导出备份。",
             ))
         }
@@ -768,7 +859,7 @@ fun PermissionsDataPage(vm: AppViewModel) {
         AlertDialog(
             onDismissRequest = { confirmClear = null },
             title = { Text("清空$label？") },
-            text = { Text("此操作不可恢复。", fontSize = 14.sp, lineHeight = 20.sp) },
+            text = { Text("此操作不可恢复。", style = FlymeType.bodySmall) },
             confirmButton = {
                 TextButton(onClick = { action(); confirmClear = null }) {
                     Text("清空", color = c.warn)
@@ -789,7 +880,7 @@ private val FAQS = listOf(
     FaqItem(
         "歌曲播放不了，或提示音源被拦截？",
         "多为网络出口被音乐平台或聚合接口风控。先关闭 VPN 或切换节点再试；" +
-            "也可以切换 Wi-Fi / 移动数据。应用会在本地内嵌服务、Meting、GD、" +
+            "也可以切换 Wi-Fi / 移动数据。应用会在多个解析通道之间" +
             "官方接口之间自动择优与回落，多数情况下换个网络即可恢复。",
     ),
     FaqItem(
@@ -829,13 +920,15 @@ private val FAQS = listOf(
     ),
     FaqItem(
         "收藏和歌单会丢吗？",
-        "数据保存在本机，卸载或清除应用数据会删除。建议定期在「存储管理」中导出 JSON 备份，" +
-            "换机时导入即可恢复（备份不含 API Key，需重新填写）。",
+        "数据保存在本机，卸载或清除应用数据会删除本机数据。登录账号并同步后，" +
+            "换机登录同一邮箱即可恢复收藏、歌单与统计；也可以定期在「存储管理」中" +
+            "导出 JSON 备份手动迁移（备份不含 API Key，需重新填写）。",
     ),
     FaqItem(
-        "为什么没有账号和云同步？",
-        "Flyme Music 定位为本地优先的播放器：没有账号意味着没有密码泄露与数据上云的风险，" +
-            "代价是收藏不跨设备同步。备份导出/导入可以手动迁移数据。",
+        "账号和云同步怎么用？",
+        "在「我的」或设置里打开「账号与同步」，可用用户名+密码、邮箱登录链接或邮箱验证码登录，" +
+            "收藏、歌单、统计、设置与主题会自动同步。账号完全可选：不登录本地功能" +
+            "全部可用，数据不上云；也可以继续用备份导出/导入手动迁移。",
     ),
 )
 
@@ -856,12 +949,14 @@ fun FaqPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 FAQS.forEachIndexed { i, faq ->
                     Column(
-                        Modifier.fillMaxWidth().clickable {
+                        Modifier.fillMaxWidth().flymeClickable(
+                            faq.q, selected = expanded == i,
+                        ) {
                             expanded = if (expanded == i) null else i
                         }.padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(faq.q, fontSize = 16.sp, lineHeight = 21.sp,
+                            Text(faq.q, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 modifier = Modifier.weight(1f))
                             Icon(
@@ -872,7 +967,7 @@ fun FaqPage(vm: AppViewModel) {
                         }
                         if (expanded == i) {
                             Spacer(Modifier.height(8.dp))
-                            Text(faq.a, fontSize = 14.sp, lineHeight = 22.sp, color = c.ink2)
+                            Text(faq.a, style = FlymeType.bodySmall, color = c.ink2)
                         }
                     }
                     if (i < FAQS.lastIndex) Hairline()
@@ -918,9 +1013,9 @@ fun CreditsPage(vm: AppViewModel) {
                 )
                 rows.forEachIndexed { i, (name, desc) ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
-                        Text(name, fontSize = 16.sp, lineHeight = 20.sp,
+                        Text(name, style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink)
-                        Text(desc, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                        Text(desc, style = FlymeType.caption, color = c.ink2)
                     }
                     if (i < rows.lastIndex) Hairline()
                 }
@@ -933,14 +1028,13 @@ fun CreditsPage(vm: AppViewModel) {
                     "Jetpack Compose / Media3" to "Android 官方 UI 与媒体框架",
                     "Kotlin 与协程" to "JetBrains 出品的语言与异步库",
                     "Coil" to "图片加载库",
-                    "ZXing" to "二维码编解码库",
                     "Go 与 gomobile" to "让音乐服务跑进手机的工具链",
                 )
                 rows.forEachIndexed { i, (name, desc) ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
-                        Text(name, fontSize = 16.sp, lineHeight = 20.sp,
+                        Text(name, style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink)
-                        Text(desc, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2)
+                        Text(desc, style = FlymeType.caption, color = c.ink2)
                     }
                     if (i < rows.lastIndex) Hairline()
                 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,7 +34,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -101,39 +101,36 @@ fun DailyRecommendPage(vm: AppViewModel) {
             SubPageHeader(vm, "每日推荐")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(72.dp)
-                        .shadow(12.dp, RoundedCornerShape(20.dp),
-                            ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-                        .clip(RoundedCornerShape(20.dp)).background(c.inkBrush())
-                        .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(20.dp)),
+                    Modifier.size(64.dp)
+                        .clip(RoundedCornerShape(FlymeTokens.radiusInner))
+                        .background(c.selected),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             "${cal.get(java.util.Calendar.DAY_OF_MONTH)}",
-                            fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold,
+                            style = FlymeType.stat,
                             color = c.onInk,
                         )
                         Text(
                             "${cal.get(java.util.Calendar.MONTH) + 1}月",
-                            fontSize = 12.sp, lineHeight = 15.sp,
+                            style = FlymeType.micro,
                             color = c.onInk,
                         )
                     }
                 }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("今日推荐", fontSize = 21.sp, lineHeight = 27.sp,
-                        fontWeight = FontWeight.Bold, color = c.ink)
+                    Text("今日推荐", style = FlymeType.section, color = c.ink)
                     Text(
                         "网易云官方每日推荐 ${tracks.size} 首，每天更新",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             if (tracks.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PlayAllButton(tracks.size) { vm.player.playQueue(tracks, 0) }
                     Box(
                         Modifier.height(48.dp)
@@ -145,19 +142,16 @@ fun DailyRecommendPage(vm: AppViewModel) {
                                 )
                                 vm.toast("已存为歌单「${p.name}」")
                             }
-                            .shadow(6.dp, RoundedCornerShape(999.dp),
-                                ambientColor = Color(0x14111114), spotColor = Color(0x14111114))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(c.glassBrush())
-                            .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 22.dp),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                            .background(c.inset)
+                            .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("存为歌单", fontSize = 15.sp, lineHeight = 19.sp,
+                        Text("存为歌单", style = FlymeType.body,
                             fontWeight = FontWeight.SemiBold, color = c.ink)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
         when {
@@ -287,40 +281,36 @@ fun PersonalFmPage(vm: AppViewModel) {
             SubPageHeader(vm, "私人 FM")
             Text(
                 "网易云官方私人 FM，一首接一首无限续播；喜欢进收藏，不喜欢以后不再推。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
         }
         if (!inFm) {
             item {
-                FlymeCard(Modifier.fillMaxWidth(), radius = 28) {
+                FlymeCard(Modifier.fillMaxWidth(), radius = FlymeTokens.radiusHero.value.toInt()) {
                     Column(
-                        Modifier.fillMaxWidth().padding(28.dp),
+                        Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
-                            Modifier.size(84.dp)
-                                .shadow(16.dp, CircleShape,
-                                    ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-                                .clip(CircleShape).background(c.inkBrush())
-                                .border(0.75.dp, c.highlightBorderBrush(), CircleShape),
+                            Modifier.size(72.dp)
+                                .clip(CircleShape).background(c.selected),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Outlined.Radio, null,
                                 tint = c.onInk,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(34.dp),
                             )
                         }
-                        Spacer(Modifier.height(18.dp))
-                        Text("私人 FM", fontSize = 21.sp, lineHeight = 27.sp,
-                            fontWeight = FontWeight.Bold, color = c.ink)
+                        Spacer(Modifier.height(12.dp))
+                        Text("私人 FM", style = FlymeType.section, color = c.ink)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             fmError ?: "点开始，FM 会一直播下去，离开这个页面也不会停。",
-                            fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(16.dp))
                         InkPillButton("开始收听") { FmEngine.start(vm, content) }
                     }
                 }
@@ -328,31 +318,30 @@ fun PersonalFmPage(vm: AppViewModel) {
         } else {
             val track = current!!
             item {
-                FlymeCard(Modifier.fillMaxWidth(), radius = 28) {
+                FlymeCard(Modifier.fillMaxWidth(), radius = FlymeTokens.radiusHero.value.toInt()) {
                     Column(
-                        Modifier.fillMaxWidth().padding(24.dp),
+                        Modifier.fillMaxWidth().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         CoverImage(
                             playerState.coverUrl.ifBlank { vm.coverOf(track) },
-                            track.name, 220, 24,
+                            track.name, 200, FlymeTokens.radiusHero.value.toInt(),
                         )
-                        Spacer(Modifier.height(20.dp))
-                        Text(track.name, fontSize = 22.sp, lineHeight = 28.sp,
-                            fontWeight = FontWeight.Bold, color = c.ink,
+                        Spacer(Modifier.height(16.dp))
+                        Text(track.name, style = FlymeType.section, color = c.ink,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(track.artistText, fontSize = 15.sp, lineHeight = 19.sp,
+                        Text(track.artistText, style = FlymeType.body,
                             color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (fmError != null) {
                             Spacer(Modifier.height(8.dp))
-                            Text(fmError!!, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                            Text(friendlyErrorMessage(fmError), style = FlymeType.caption, color = c.warn)
                         }
-                        Spacer(Modifier.height(22.dp))
+                        Spacer(Modifier.height(16.dp))
                         val isFav = favorites.any { it.key == track.key }
                         // 纯图标圆钮，无下方文字（读屏标签保留）
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             InsetIconButton(
                                 icon = Icons.Outlined.ThumbDown, desc = "不喜欢，跳过这首",
@@ -373,9 +362,9 @@ fun PersonalFmPage(vm: AppViewModel) {
                                 visualSize = 52, touchSize = 56, iconSize = 26, tint = c.ink,
                             ) { FmEngine.skip(vm, content) }
                         }
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(12.dp))
                         // 喜欢/评论/停止 FM：纯图标圆钮，无文字（读屏标签保留）
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             InsetIconButton(
                                 icon = if (isFav) Icons.Filled.Favorite
                                 else Icons.Outlined.FavoriteBorder,
@@ -406,6 +395,7 @@ fun PersonalFmPage(vm: AppViewModel) {
                 item {
                     FlymeCard(Modifier.fillMaxWidth()) {
                         upcoming.forEachIndexed { offset, t ->
+                            key("${t.key}:$offset") {
                             TrackRow(
                                 track = t, coverUrl = vm.coverOf(t),
                                 isFavorite = vm.store.isFavorite(t),
@@ -419,6 +409,7 @@ fun PersonalFmPage(vm: AppViewModel) {
                                 },
                                 onToggleFavorite = { vm.store.toggleFavorite(t) },
                             )
+                            }
                         }
                     }
                 }
@@ -438,13 +429,18 @@ fun CommentsPage(vm: AppViewModel, track: Track) {
     var loading by remember { mutableStateOf(true) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 热门先露 5 条，点「展开全部」看完；最新按页加载，到底明说
+    var hotExpanded by remember { mutableStateOf(false) }
+    var noMore by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun load() {
-        loading = true; error = null
+        loading = true; error = null; noMore = false; hotExpanded = false
         scope.launch {
             try {
                 val page = ContentApi.comments(track.id, offset = 0)
                 hot = page.hot; latest = page.latest; total = page.total
+                noMore = page.latest.size < 20 ||
+                    (page.total > 0 && page.latest.size >= page.total)
             } catch (e: Exception) { error = e.message ?: "评论加载失败" }
             loading = false
         }
@@ -459,74 +455,84 @@ fun CommentsPage(vm: AppViewModel, track: Track) {
             SubPageHeader(vm, "歌曲评论")
             FlymeCard(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CoverImage(vm.coverOf(track), track.name, 56, 14)
+                    CoverImage(vm.coverOf(track), track.name, 56, FlymeTokens.radiusCover.value.toInt())
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(track.name, fontSize = 17.sp, lineHeight = 22.sp,
-                            fontWeight = FontWeight.SemiBold, color = c.ink,
+                        Text(track.name, style = FlymeType.cardTitle, color = c.ink,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(track.artistText, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                        Text(track.artistText, style = FlymeType.caption, color = c.ink2)
                     }
                     if (total > 0) {
-                        Text("${formatCount(total)} 条", fontSize = 13.sp,
-                            lineHeight = 17.sp, color = c.ink3)
+                        Text("${formatCount(total)} 条", style = FlymeType.caption, color = c.ink3)
                     }
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text("评论来自网易云音乐，只读展示", fontSize = 12.sp,
-                lineHeight = 15.sp, color = c.ink3)
+            Text("评论来自网易云音乐，只读展示", style = FlymeType.micro, color = c.ink3)
         }
         when {
-            loading -> item { Spacer(Modifier.height(16.dp)); LoadingCard("正在加载评论…") }
+            loading -> item { Spacer(Modifier.height(12.dp)); LoadingCard("正在加载评论…") }
             error != null -> item {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
                 EmptyCard("评论没加载出来", error!!, "重试") { load() }
             }
             hot.isEmpty() && latest.isEmpty() -> item {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
                 EmptyCard("还没有评论", "这首歌在网易云暂时没有评论。")
             }
             else -> {
                 if (hot.isNotEmpty()) {
-                    item { SectionTitle("热门评论") }
-                    items(hot) { comment -> CommentCard(comment) }
+                    item { SectionTitle("热门评论 · ${hot.size} 条") }
+                    val shownHot = if (hotExpanded) hot else hot.take(5)
+                    itemsIndexed(shownHot) { index, comment ->
+                        CommentCard(comment, floorLabel = "热门 #${index + 1}")
+                    }
+                    if (hot.size > 5) {
+                        item {
+                            CommentMoreButton(
+                                if (hotExpanded) "收起热门评论"
+                                else "展开全部热门评论（共 ${hot.size} 条）",
+                            ) { hotExpanded = !hotExpanded }
+                        }
+                    }
                 }
                 if (latest.isNotEmpty()) {
                     item { SectionTitle("最新评论") }
-                    items(latest) { comment -> CommentCard(comment) }
+                    itemsIndexed(latest) { index, comment ->
+                        CommentCard(comment, floorLabel = "#${index + 1}")
+                    }
                     item {
-                        Spacer(Modifier.height(8.dp))
-                        Box(
-                            Modifier.fillMaxWidth().height(48.dp)
-                                .flymeClickable("加载更多评论", enabled = !loadingMore) {
-                                    if (!loadingMore) {
-                                        loadingMore = true
-                                        scope.launch {
-                                            try {
-                                                val page = ContentApi.comments(
-                                                    track.id, offset = latest.size)
-                                                latest = latest + page.latest
-                                                if (page.latest.isEmpty()) vm.toast("没有更多评论了")
-                                            } catch (e: Exception) {
-                                                vm.toast("加载失败：${e.message ?: "网络异常"}")
+                        if (noMore) {
+                            Text(
+                                "已显示全部评论",
+                                style = FlymeType.caption, color = c.ink3,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        } else {
+                            CommentMoreButton(
+                                if (loadingMore) "加载中…" else "加载更多评论",
+                                enabled = !loadingMore,
+                            ) {
+                                if (!loadingMore) {
+                                    loadingMore = true
+                                    scope.launch {
+                                        try {
+                                            val page = ContentApi.comments(
+                                                track.id, offset = latest.size)
+                                            latest = latest + page.latest
+                                            if (page.latest.size < 20) noMore = true
+                                            if (page.latest.isEmpty()) {
+                                                vm.toast("没有更多评论了")
                                             }
-                                            loadingMore = false
+                                        } catch (e: Exception) {
+                                            vm.toast("加载失败：${e.message ?: "网络异常"}")
                                         }
+                                        loadingMore = false
                                     }
                                 }
-                                .shadow(6.dp, RoundedCornerShape(999.dp),
-                                    ambientColor = Color(0x14111114), spotColor = Color(0x14111114))
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(c.glassBrush())
-                                .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                if (loadingMore) "加载中…" else "加载更多评论",
-                                fontSize = 15.sp, lineHeight = 19.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink,
-                            )
+                            }
                         }
                     }
                 }
@@ -535,43 +541,144 @@ fun CommentsPage(vm: AppViewModel, track: Track) {
     }
 }
 
+/**
+ * 评论卡片（评论页与播放页评论弹窗共用）：明确边框 + 卡面，
+ * 头像/昵称/时间一行，楼层与点赞数做成右侧小胶囊，正文完整
+ * 显示（超长先露 6 行，点「展开全文」看完，不截断丢字）。
+ */
 @Composable
-private fun CommentCard(comment: ContentApi.SongComment) {
+internal fun CommentCard(
+    comment: ContentApi.SongComment,
+    floorLabel: String? = null,
+) {
     val c = LocalFlyme.current
-    FlymeCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Row(Modifier.padding(16.dp)) {
-            CoverImage(comment.avatarUrl, comment.nickname, 40, 999)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(comment.nickname, fontSize = 14.sp, lineHeight = 18.sp,
+    var expanded by remember(comment.nickname, comment.timeMs, comment.content) {
+        mutableStateOf(false)
+    }
+    val longText = comment.content.length > 140
+    FlymeCard(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp)
+            .border(
+                1.dp,
+                c.ink.copy(alpha = if (c.dark) 0.20f else 0.13f),
+                RoundedCornerShape(FlymeTokens.radiusCard),
+            ),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CoverImage(comment.avatarUrl, comment.nickname, 42, 999)
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        comment.nickname, style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
-                        modifier = Modifier.weight(1f), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                    if (comment.likedCount > 0) {
-                        Icon(Icons.Outlined.ThumbUp, null, tint = c.ink3,
-                            modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(formatCount(comment.likedCount), fontSize = 12.sp,
-                            lineHeight = 15.sp, color = c.ink3)
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = buildString {
+                        if (comment.timeMs > 0) {
+                            append(
+                                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                                    .format(Date(comment.timeMs)),
+                            )
+                        }
+                        if (comment.replyTo.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append("回复 @${comment.replyTo}")
+                        }
+                    }
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            meta, style = FlymeType.micro, color = c.ink3,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                if (comment.replyTo.isNotBlank()) {
-                    Text("回复 @${comment.replyTo}", fontSize = 12.sp,
-                        lineHeight = 15.sp, color = c.ink3)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(comment.content, fontSize = 15.sp, lineHeight = 21.sp, color = c.ink)
-                if (comment.timeMs > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
-                            .format(Date(comment.timeMs)),
-                        fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
-                    )
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    if (floorLabel != null) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(c.inset)
+                                .border(
+                                    0.75.dp,
+                                    c.ink.copy(alpha = if (c.dark) 0.18f else 0.10f),
+                                    RoundedCornerShape(999.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                floorLabel, style = FlymeType.micro,
+                                fontWeight = FontWeight.SemiBold, color = c.ink2,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.ThumbUp, "点赞数",
+                            tint = if (comment.likedCount > 0) c.emerald else c.ink3,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            formatCount(comment.likedCount),
+                            style = FlymeType.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (comment.likedCount > 0) c.ink else c.ink3,
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                comment.content,
+                style = FlymeType.body,
+                color = c.ink,
+                maxLines = if (longText && !expanded) 6 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (longText) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (expanded) "收起" else "展开全文",
+                    style = FlymeType.label,
+                    fontWeight = FontWeight.SemiBold, color = c.emerald,
+                    modifier = Modifier
+                        .flymeClickable(
+                            if (expanded) "收起这条评论" else "展开这条评论全文",
+                        ) { expanded = !expanded }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                )
+            }
         }
+    }
+}
+
+/** 评论区整行按钮（展开热门 / 加载更多共用）：带边框的胶囊行。 */
+@Composable
+internal fun CommentMoreButton(
+    text: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = LocalFlyme.current
+    Box(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp).height(50.dp)
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(c.inset)
+            .border(
+                1.dp,
+                c.ink.copy(alpha = if (c.dark) 0.20f else 0.13f),
+                RoundedCornerShape(FlymeTokens.radiusChip),
+            )
+            .flymeClickable(text, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, style = FlymeType.body,
+            fontWeight = FontWeight.SemiBold, color = c.ink,
+        )
     }
 }
 
@@ -624,8 +731,11 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
             }
         }
         exo.addListener(listener)
+        // 注册到画中画共享状态：按 Home 自动进小窗
+        MvPipState.activeExo = exo
         onDispose {
             exo.removeListener(listener)
+            if (MvPipState.activeExo === exo) MvPipState.activeExo = null
             exo.release()
         }
     }
@@ -651,66 +761,67 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
                     // 16:9 视频面
                     Box(
                         Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(20.dp)).background(Color.Black),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusInner)).background(Color.Black),
                     ) {
                         AndroidView(
                             factory = { ctx ->
                                 SurfaceView(ctx).also { exo.setVideoSurfaceView(it) }
                             },
+                            // 退出画中画后重绑回本页 surface，避免黑屏
+                            update = { exo.setVideoSurfaceView(it) },
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (!isPlaying && playError == null) {
                             Box(
-                                Modifier.align(Alignment.Center).size(64.dp)
+                                Modifier.align(Alignment.Center).size(56.dp)
                                     .flymeClickable("播放 MV") { exo.play() }
-                                    .shadow(14.dp, CircleShape,
-                                        ambientColor = Color(0x40111114), spotColor = Color(0x40111114))
                                     .clip(CircleShape)
                                     .background(Color.Black.copy(alpha = 0.45f))
-                                    .border(0.75.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.Filled.PlayArrow, null,
-                                    tint = Color.White, modifier = Modifier.size(34.dp))
+                                    tint = Color.White, modifier = Modifier.size(30.dp))
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Text(mv.name.ifBlank { title }, fontSize = 20.sp, lineHeight = 26.sp,
-                        fontWeight = FontWeight.Bold, color = c.ink)
+                    Spacer(Modifier.height(12.dp))
+                    Text(mv.name.ifBlank { title }, style = FlymeType.section, color = c.ink)
                     Text(
                         "${mv.artist} · 播放 ${formatCount(mv.playCount)}",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     if (playError != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(playError!!, fontSize = 14.sp, lineHeight = 19.sp, color = c.warn)
+                        Spacer(Modifier.height(12.dp))
+                        Text(friendlyErrorMessage(playError), style = FlymeType.caption, color = c.warn)
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
                     // 进度
                     Slider(
+                        modifier = Modifier.a11ySlider(
+                            "播放进度",
+                            "${formatDuration(positionMs)} / ${formatDuration(durationMs)}",
+                        ),
                         value = if (durationMs > 0)
                             positionMs.toFloat() / durationMs else 0f,
                         onValueChange = { f ->
                             if (durationMs > 0) exo.seekTo((f * durationMs).toLong())
                         },
                         colors = SliderDefaults.colors(
-                            thumbColor = c.ink,
-                            activeTrackColor = c.ink,
+                            thumbColor = c.selected,
+                            activeTrackColor = c.selected,
                             inactiveTrackColor = c.inset,
                         ),
                     )
                     Row(Modifier.fillMaxWidth()) {
-                        Text(formatDuration(positionMs), fontSize = 13.sp,
-                            lineHeight = 17.sp, color = c.ink2,
+                        Text(formatDuration(positionMs), style = FlymeType.caption, color = c.ink2,
                             modifier = Modifier.weight(1f))
-                        Text(formatDuration(durationMs), fontSize = 13.sp,
-                            lineHeight = 17.sp, color = c.ink2)
+                        Text(formatDuration(durationMs), style = FlymeType.caption, color = c.ink2)
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         InkCircleButton(
                             icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -721,7 +832,7 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
                         mv.urls.forEach { (br, url) ->
                             val activeQ = br == quality
                             Box(
-                                Modifier.height(38.dp)
+                                Modifier.minTouchTarget()
                                     .flymeClickable(
                                         "清晰度 ${br}p",
                                         role = androidx.compose.ui.semantics.Role.Tab,
@@ -734,16 +845,13 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
                                             exo.seekTo(pos)
                                         }
                                     }
-                                    .shadow(if (activeQ) 8.dp else 3.dp, RoundedCornerShape(999.dp),
-                                        ambientColor = Color(0x1A111114), spotColor = Color(0x1A111114))
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (activeQ) c.inkBrush() else c.glassBrush())
-                                    .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 16.dp),
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                    .background(if (activeQ) c.selected else c.inset)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    "${br}p", fontSize = 14.sp, lineHeight = 18.sp,
+                                    "${br}p", style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (activeQ) c.onInk else c.ink2,
                                 )
@@ -751,10 +859,23 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    InkPillButton("全屏观看") { fullscreen = true }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MvActionChip("全屏观看", primary = true) {
+                            fullscreen = true
+                        }
+                        MvActionChip("画中画小窗") {
+                            val activity = context as? Activity
+                            if (activity == null ||
+                                !MvPipState.enterPip(activity)
+                            ) {
+                                vm.toast("这台手机没能进入画中画，检查系统画中画权限")
+                            }
+                        }
+                        MvActionChip("MV 队列") { vm.navigate(MvQueueHome) }
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text("MV 来自网易云音乐，清晰度以接口返回为准",
-                        fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3)
+                        style = FlymeType.micro, color = c.ink3)
                 }
             }
         }
@@ -766,6 +887,30 @@ fun MvPlayerPage(vm: AppViewModel, mvId: String, title: String) {
             positionMs = positionMs,
             durationMs = durationMs,
             onExit = { fullscreen = false },
+        )
+    }
+}
+
+/** MV 操作胶囊：主操作 selected 实色、次操作 inset 实色，无阴影无描边。 */
+@Composable
+private fun MvActionChip(
+    text: String,
+    primary: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = LocalFlyme.current
+    Box(
+        Modifier.height(48.dp)
+            .flymeClickable(text, onClick = onClick)
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(if (primary) c.selected else c.inset)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, style = FlymeType.body,
+            fontWeight = FontWeight.SemiBold,
+            color = if (primary) c.onInk else c.ink,
         )
     }
 }
@@ -881,8 +1026,7 @@ private fun MvFullscreen(
                     }
                     Spacer(Modifier.width(14.dp))
                     Text(
-                        formatDuration(positionMs), fontSize = 13.sp,
-                        lineHeight = 17.sp, color = Color.White,
+                        formatDuration(positionMs), style = FlymeType.caption, color = Color.White,
                     )
                     Slider(
                         value = if (durationMs > 0)
@@ -895,11 +1039,14 @@ private fun MvFullscreen(
                             activeTrackColor = Color.White,
                             inactiveTrackColor = Color.White.copy(alpha = 0.3f),
                         ),
-                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                            .a11ySlider(
+                                "播放进度",
+                                "${formatDuration(positionMs)} / ${formatDuration(durationMs)}",
+                            ),
                     )
                     Text(
-                        formatDuration(durationMs), fontSize = 13.sp,
-                        lineHeight = 17.sp, color = Color.White,
+                        formatDuration(durationMs), style = FlymeType.caption, color = Color.White,
                     )
                 }
             }
@@ -998,9 +1145,9 @@ fun FollowedArtistsPage(vm: AppViewModel) {
             }
             Text(
                 "本地关注，不需要账号。打开本页会自动检查新专辑/新歌，有更新会标出来。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             if (checking) {
                 LoadingCard("正在检查歌手动态…")
                 Spacer(Modifier.height(12.dp))
@@ -1016,7 +1163,7 @@ fun FollowedArtistsPage(vm: AppViewModel) {
         } else {
             items(follows) { artist ->
                 FlymeCard(
-                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     onClick = {
                         content.markUpdateSeen(artist.id)
                         vm.navigate(Screen.ArtistDetail(artist.id, artist.name))
@@ -1035,8 +1182,7 @@ fun FollowedArtistsPage(vm: AppViewModel) {
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(artist.name, fontSize = 17.sp, lineHeight = 22.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                            Text(artist.name, style = FlymeType.cardTitle, color = c.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 when {
@@ -1046,7 +1192,7 @@ fun FollowedArtistsPage(vm: AppViewModel) {
                                         "最新专辑《${artist.latestAlbumName}》"
                                     else -> "${artist.albumSize} 张专辑 · ${artist.musicSize} 首歌"
                                 },
-                                fontSize = 13.sp, lineHeight = 17.sp,
+                                style = FlymeType.caption,
                                 color = if (artist.hasUpdate) c.emerald else c.ink2,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -1054,7 +1200,7 @@ fun FollowedArtistsPage(vm: AppViewModel) {
                                 Text(
                                     "上次检查 " + SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
                                         .format(Date(artist.lastCheckedAt)),
-                                    fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
+                                    style = FlymeType.micro, color = c.ink3,
                                 )
                             }
                         }
@@ -1103,9 +1249,9 @@ fun SourceHealthPage(vm: AppViewModel) {
             }
             Text(
                 "逐个通道真实发请求检测：状态、延迟、被拦原因。播放时会自动按健康度换通道。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             if (running && probes.isEmpty()) {
                 LoadingCard("正在逐个检测音源通道…")
                 Spacer(Modifier.height(12.dp))
@@ -1119,26 +1265,25 @@ fun SourceHealthPage(vm: AppViewModel) {
                 SourceHealth.Status.ERROR -> c.warn to "连不上"
                 SourceHealth.Status.NOT_CONFIGURED -> c.ink3 to "未配置"
             }
-            FlymeCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            FlymeCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(probe.channel, fontSize = 16.sp, lineHeight = 20.sp,
-                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                            Text(probe.channel, style = FlymeType.cardTitle, color = c.ink,
                                 modifier = Modifier.weight(1f))
                             Text(
                                 "$statusText · ${probe.latencyMs}ms",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = dotColor,
+                                style = FlymeType.caption, color = dotColor,
                             )
                         }
                         Spacer(Modifier.height(3.dp))
-                        Text(probe.detail, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                        Text(probe.detail, style = FlymeType.caption, color = c.ink2)
                     }
                     Spacer(Modifier.width(8.dp))
                     Box(
-                        Modifier.height(36.dp)
+                        Modifier.minTouchTarget()
                             .flymeClickable("重试检测 ${probe.channel}", enabled = retrying == null) {
                                 if (retrying == null) {
                                     retrying = probe.channel
@@ -1152,16 +1297,14 @@ fun SourceHealthPage(vm: AppViewModel) {
                                     }
                                 }
                             }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(c.insetBrush())
-                            .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 15.dp),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                            .background(c.inset)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             if (retrying == probe.channel) "检测中" else "重试",
-                            fontSize = 13.sp, lineHeight = 17.sp,
-                            fontWeight = FontWeight.SemiBold, color = c.ink,
+                            style = FlymeType.label, color = c.ink,
                         )
                     }
                 }
@@ -1173,29 +1316,26 @@ fun SourceHealthPage(vm: AppViewModel) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
                         ChannelHealth.summary(),
-                        fontSize = 13.sp, lineHeight = 19.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "成功率与延迟来自本次打开 App 后的真实搜索/播放请求；被拦的通道会冷却 60 秒自动跳过。",
-                        fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                        style = FlymeType.micro, color = c.ink3,
                     )
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             Box(
                 Modifier.fillMaxWidth().height(48.dp)
                     .flymeClickable("一键重试全部", enabled = !running) { runAll() }
-                    .shadow(14.dp, RoundedCornerShape(999.dp),
-                        ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(c.inkBrush())
-                    .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp)),
+                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                    .background(c.selected),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     if (running) "检测中…" else "一键重试全部",
-                    fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+                    style = FlymeType.body, fontWeight = FontWeight.SemiBold,
                     color = c.onInk,
                 )
             }

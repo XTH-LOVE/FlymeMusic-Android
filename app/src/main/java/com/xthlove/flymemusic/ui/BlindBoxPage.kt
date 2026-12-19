@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -181,7 +182,7 @@ fun BlindBoxPage(vm: AppViewModel) {
             Text(
                 "每天一盒，按日期抽好封存，拆开才知道里面是哪张歌单。" +
                     "今天拆过就定格了，明天换新的一盒。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(18.dp))
         }
@@ -252,17 +253,17 @@ fun BlindBoxPage(vm: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 box.playlist?.name ?: "本地歌曲盲盒 · ${box.tracks.size} 首",
-                                fontSize = 16.sp, lineHeight = 21.sp,
+                                style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "${box.date} 拆开 · ${box.sourceLabel}",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+                        Text("›", style = FlymeType.titleLarge, color = c.ink3)
                     }
                 }
             }
@@ -329,13 +330,13 @@ private fun BlindBoxSealed(date: String, opening: Boolean, onOpen: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Text(
                 if (opening) "拆开中…" else "今天的盲盒",
-                fontSize = 20.sp, lineHeight = 26.sp,
+                style = FlymeType.sheetTitle,
                 fontWeight = FontWeight.Bold, color = c.ink,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 "$date · 里面是一张真实歌单，拆开才知道",
-                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(18.dp))
             InkPillButton(if (opening) "拆开中…" else "拆开盲盒") { onOpen() }
@@ -386,7 +387,7 @@ private fun BlindBoxRevealed(
                 Column(Modifier.weight(1f)) {
                     Text(
                         playlist?.name ?: "本地歌曲盲盒",
-                        fontSize = 19.sp, lineHeight = 24.sp,
+                        style = FlymeType.sheetTitle,
                         fontWeight = FontWeight.Bold, color = c.ink,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
@@ -401,14 +402,14 @@ private fun BlindBoxRevealed(
                                 append(" · 播放 ${formatCount(playlist.playCount)}")
                             }
                         },
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     val description = playlist?.description
                     if (!description.isNullOrBlank()) {
                         Spacer(Modifier.height(3.dp))
                         Text(
                             description,
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -427,7 +428,7 @@ private fun BlindBoxRevealed(
                 if (playlist != null) {
                     Box(
                         Modifier.height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(c.inset)
                             .flymeClickable(
                                 if (isSaved) "取消收藏这张歌单" else "收藏这张歌单",
@@ -447,14 +448,14 @@ private fun BlindBoxRevealed(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 if (isSaved) "已收藏" else "收藏歌单",
-                                fontSize = 14.sp, lineHeight = 18.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
                     }
                     Box(
                         Modifier.height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(c.inset)
                             .flymeClickable("打开歌单详情") {
                                 vm.navigate(Screen.PlaylistDetail(playlist))
@@ -463,7 +464,7 @@ private fun BlindBoxRevealed(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "歌单详情", fontSize = 14.sp, lineHeight = 18.sp,
+                            "歌单详情", style = FlymeType.body,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                     }
@@ -474,26 +475,28 @@ private fun BlindBoxRevealed(
         Spacer(Modifier.height(10.dp))
         Text(
             "今天已拆过，明天同一时间换新的一盒。",
-            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+            style = FlymeType.caption, color = c.ink2,
         )
 
         if (box.tracks.isNotEmpty()) {
             SectionTitle("盒中歌曲")
             FlymeCard(Modifier.fillMaxWidth()) {
                 box.tracks.take(15).forEachIndexed { i, t ->
-                    TrackRow(
-                        track = t,
-                        coverUrl = vm.coverOf(t),
-                        isFavorite = t.key in favoriteKeys,
-                        isCurrent = t.key == currentKey,
-                        onClick = { vm.player.playClicked(box.tracks, t, i) },
-                        onToggleFavorite = { vm.store.toggleFavorite(t) },
-                    )
+                    key("${t.key}:$i") {
+                        TrackRow(
+                            track = t,
+                            coverUrl = vm.coverOf(t),
+                            isFavorite = t.key in favoriteKeys,
+                            isCurrent = t.key == currentKey,
+                            onClick = { vm.player.playClicked(box.tracks, t, i) },
+                            onToggleFavorite = { vm.store.toggleFavorite(t) },
+                        )
+                    }
                 }
                 if (box.tracks.size > 15) {
                     Text(
                         "还有 ${box.tracks.size - 15} 首，播放全部或进歌单详情查看",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }

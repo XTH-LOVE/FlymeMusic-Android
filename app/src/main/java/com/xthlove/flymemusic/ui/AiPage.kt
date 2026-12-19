@@ -12,15 +12,15 @@ import android.speech.SpeechRecognizer
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -63,13 +63,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.xthlove.flymemusic.ai.AiBaseUrl
 import com.xthlove.flymemusic.ai.AiClient
 import com.xthlove.flymemusic.ai.AiModelConfig
 import com.xthlove.flymemusic.ai.AiMsg
+import com.xthlove.flymemusic.ai.AiPlaylistPreview
 import com.xthlove.flymemusic.ai.AiTextCleaner
 import com.xthlove.flymemusic.ai.AiTts
 import com.xthlove.flymemusic.data.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,6 +94,7 @@ fun AiPage(vm: AppViewModel) {
     val conversation by engine.conversation.collectAsState()
     val version by engine.version.collectAsState()
     val busy by engine.busy.collectAsState()
+    val motion = rememberFlymeMotionEnabled()
     val connState by engine.connState.collectAsState()
     val configs by engine.aiStore.configs.collectAsState()
     val activeId by engine.aiStore.activeId.collectAsState()
@@ -99,7 +102,14 @@ fun AiPage(vm: AppViewModel) {
     val favorites by vm.store.favorites.collectAsState()
     val playerState by vm.player.state.collectAsState()
 
-    var input by remember { mutableStateOf("") }
+    // 输入草稿按对话持久化：进页恢复当前对话草稿，切对话先存旧
+    // 再载新，绝不串话；发送成功后清空对应草稿（见 sendCurrent）。
+    val conversationId = conversation?.id
+    var input by remember {
+        mutableStateOf(engine.aiStore.draftFor(conversationId))
+    }
+    var inputConversationId by remember { mutableStateOf(conversationId) }
+    val queuedText by engine.queuedText.collectAsState()
     var showModels by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
@@ -112,15 +122,120 @@ fun AiPage(vm: AppViewModel) {
     val ttsSpeaking by tts.speaking.collectAsState()
     var lastSpokenId by remember { mutableStateOf<String?>(null) }
     var voiceErrorStreak by remember { mutableIntStateOf(0) }
-    DisposableEffect(Unit) { onDispose { tts.shutdown() } }
+    // 语音开始前输入框里已打的文字：partial 只往后接，绝不冲掉
+    var voiceBaseInput by remember { mutableStateOf("") }
+    // 本页是否压低过音乐音量（只恢复自己压的，不抢陪听串场的 duck）
+    var duckedByVoice by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            tts.shutdown()
+            if (duckedByVoice) vm.player.setDuckFactor(1f)
+        }
+    }
+    // 聆听/朗读时把音乐压到 22%，说完恢复——不暂停、不动队列
+    LaunchedEffect(listening, ttsSpeaking) {
+        if (listening || ttsSpeaking) {
+            duckedByVoice = true
+            vm.player.setDuckFactor(0.22f)
+        } else if (duckedByVoice) {
+            duckedByVoice = false
+            vm.player.setDuckFactor(1f)
+        }
+    }
     var pendingImage by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val messages = remember(version, conversation) { conversation?.messages?.toList() ?: emptyList() }
 
-    LaunchedEffect(Unit) { engine.refreshConnState() }
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty()) runCatching { listState.scrollToItem(messages.lastIndex) }
+    // 草稿落盘：输入停顿 600ms 后保存（切对话/离页时另有即时保存）
+    LaunchedEffect(input, inputConversationId) {
+        delay(600)
+        engine.aiStore.saveDraft(inputConversationId, input)
     }
+    // 切对话：先把当前输入存回它所属的对话，再载入新对话草稿
+    LaunchedEffect(conversationId) {
+        if (inputConversationId != conversationId) {
+            engine.aiStore.saveDraft(inputConversationId, input)
+            input = engine.aiStore.draftFor(conversationId)
+            inputConversationId = conversationId
+            pendingImage = null
+        }
+    }
+    // 离页即时保存草稿（防抖还没到点就退出也不丢）
+    val latestInput by rememberUpdatedState(input)
+    val latestInputConversationId by rememberUpdatedState(inputConversationId)
+    DisposableEffect(Unit) {
+        onDispose {
+            engine.aiStore.saveDraft(
+                latestInputConversationId, latestInput,
+            )
+        }
+    }
+
+    // ---- 流式跟随滚动：仅在底部附近跟随，上滑看历史不抢滚 ----
+    // stickToBottom=是否粘在底部跟随；用户上滑离开底部即脱离，
+    // 滑回底部附近或点「回到底部」胶囊重新粘住。
+    var stickToBottom by remember { mutableStateOf(true) }
+    // 程序触发的滚动（跟随/回到底部/切对话定位）不算用户上滑
+    var programmaticScroll by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val nearBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            if (lastVisible == null || info.totalItemsCount == 0) {
+                true
+            } else {
+                val thresholdPx = with(density) { 180.dp.roundToPx() }
+                lastVisible.index == info.totalItemsCount - 1 &&
+                    lastVisible.offset + lastVisible.size -
+                    info.viewportEndOffset <= thresholdPx
+            }
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to nearBottom }
+            .collect { (scrolling, near) ->
+                if (programmaticScroll) return@collect
+                if (near) stickToBottom = true
+                else if (scrolling) stickToBottom = false
+            }
+    }
+    // 切对话/进页：直接定位到底部并恢复跟随（看最新一条）
+    LaunchedEffect(conversationId) {
+        stickToBottom = true
+        if (messages.isNotEmpty()) {
+            programmaticScroll = true
+            try {
+                listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { /* 列表未就绪时下一轮跟随补上 */ }
+            finally {
+                programmaticScroll = false
+            }
+        }
+    }
+    // 新消息/流式增字/卡片出现：粘底才跟随，不粘底只亮胶囊
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(
+        messages.size, lastMsg?.text?.length,
+        lastMsg?.trackGroups?.size, lastMsg?.tracks?.size,
+        lastMsg?.toolStatus,
+    ) {
+        if (stickToBottom && messages.isNotEmpty()) {
+            programmaticScroll = true
+            try {
+                listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { /* 列表未就绪时下一轮跟随补上 */ }
+            finally {
+                programmaticScroll = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { engine.refreshConnState() }
 
     val speechRecognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -128,12 +243,61 @@ fun AiPage(vm: AppViewModel) {
         } else null
     }
     DisposableEffect(Unit) { onDispose { speechRecognizer?.destroy() } }
+
+    // 识别最终文本统一处理（离线/系统两条链共用）：与已打文字拼接，
+    // 自动发送/连续模式直接发，忙碌排队不丢字
+    fun handleVoiceFinal(text: String) {
+        voiceErrorStreak = 0
+        if (text.isBlank()) return
+        val combined = if (voiceBaseInput.isBlank()) text
+            else "$voiceBaseInput $text"
+        voiceBaseInput = ""
+        if (voiceAutoSend || continuous) {
+            if (engine.send(combined)) {
+                input = ""
+                engine.aiStore.saveDraft(inputConversationId, "")
+                stickToBottom = true
+            } else {
+                input = combined
+                vm.toast("语音内容已放回输入框，稍后再点发送")
+            }
+        } else {
+            input = combined
+        }
+    }
+
+    // 离线优先控制器：模型就绪走离线（partial 逐字进输入框），
+    // 未就绪先引导下载，可跳过走系统识别（startListening 原实现）
+    var startSystemListen: () -> Unit = {}
+    val voice = rememberVoiceInput(
+        vm = vm,
+        onPartial = { text ->
+            input = if (voiceBaseInput.isBlank()) text
+                else "$voiceBaseInput $text"
+        },
+        onFinal = { text -> handleVoiceFinal(text) },
+        onError = { message -> vm.toast(message) },
+        onListeningChange = { active ->
+            listening = active
+            if (active) voiceBaseInput = input.trim()
+        },
+        systemFallback = { startSystemListen() },
+        systemStop = {
+            speechRecognizer?.stopListening()
+            listening = false
+        },
+    )
+    voice.Dialogs(vm)
+
     fun startListening() {
         val recognizer = speechRecognizer
         if (recognizer == null) {
             vm.toast("这台手机暂时用不了语音输入")
+            voice.notifyEnded()
             return
         }
+        // 记下已打文字，识别结果接在后面（旧版 partial 直接覆盖输入框）
+        voiceBaseInput = input.trim()
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { listening = true }
             override fun onBeginningOfSpeech() {}
@@ -142,6 +306,29 @@ fun AiPage(vm: AppViewModel) {
             override fun onEndOfSpeech() { listening = false }
             override fun onError(error: Int) {
                 listening = false
+                voice.notifyEnded()
+                // 错误分类型说人话，并给出下一步；不再一律「没听清」
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH ->
+                        "没听清你说的内容，靠近一点再试一次"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                        "没听到说话声，点麦克风后直接说就行"
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                        "网络不通，语音识别需要联网，检查网络后再试"
+                    SpeechRecognizer.ERROR_AUDIO ->
+                        "麦克风录音出问题了，检查有没有被其他应用占用"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        "没有麦克风权限，去系统设置里给 Flyme Music 打开"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                        "语音识别正忙，稍等一下再试"
+                    SpeechRecognizer.ERROR_SERVER ->
+                        "语音识别服务暂时不可用，过会儿再试，或先打字"
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                        "系统缺少中文语音识别语言包，可在系统设置里下载"
+                    else -> "语音识别失败，先打字也可以"
+                }
                 // 连续模式：没听清/超时自动再听（连错 5 次停下，避免死循环耗电）
                 val retryable = error == SpeechRecognizer.ERROR_NO_MATCH ||
                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
@@ -156,29 +343,25 @@ fun AiPage(vm: AppViewModel) {
                         continuous = false
                         engine.aiStore.continuousVoice = false
                     }
-                    vm.toast("没听清，再试一次")
+                    vm.toast(message)
                 }
             }
             override fun onResults(results: Bundle?) {
                 listening = false
-                voiceErrorStreak = 0
+                voice.notifyEnded()
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty().trim()
-                if (text.isBlank()) return
-                if (voiceAutoSend || continuous) {
-                    // 语音自动发送：识别完直接发，不用再点发送
-                    input = ""
-                    engine.send(text)
-                } else {
-                    input = if (input.isBlank()) text else "$input $text"
-                }
+                handleVoiceFinal(text)
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
-                if (text.isNotBlank()) input = text
+                if (text.isNotBlank()) {
+                    input = if (voiceBaseInput.isBlank()) text
+                        else "$voiceBaseInput $text"
+                }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -189,34 +372,20 @@ fun AiPage(vm: AppViewModel) {
         }
         recognizer.startListening(intent)
     }
-    val micPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) startListening() else {
-            if (continuous) {
-                continuous = false
-                engine.aiStore.continuousVoice = false
-            }
-            vm.toast("需要麦克风权限才能语音输入")
-        }
-    }
+    startSystemListen = { startListening() }
 
-    fun requestListen() {
-        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-            context, Manifest.permission.RECORD_AUDIO,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        scope.launch {
-            if (vm.confirmSystemFirstUse(SystemGates.RECORD_AUDIO, granted)) {
-                if (granted) startListening()
-                else micPermission.launch(Manifest.permission.RECORD_AUDIO)
-            } else vm.toast(systemGateDeclinedText(SystemGates.RECORD_AUDIO))
-        }
+    fun requestListen(fromUser: Boolean = true) {
+        // 用户开口/自动续听前先打断朗读，避免自己听自己
+        tts.interrupt()
+        voice.toggle(skipGuide = !fromUser)
     }
 
     fun scheduleContinuousListen() {
         scope.launch {
             delay(600)
-            if (continuous && !busy && !listening && !ttsSpeaking) requestListen()
+            if (continuous && !busy && !listening && !ttsSpeaking) {
+                        requestListen(fromUser = false)
+                    }
         }
     }
 
@@ -253,36 +422,48 @@ fun AiPage(vm: AppViewModel) {
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
+                // 降采样解码走 PhotoImport：单次复制到私有目录再
+                // 处理，HEIC/HEIF 兜底，失败给人话原因
+                var error: String? = null
                 val dataUrl = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val bmp = BitmapFactory.decodeStream(stream) ?: return@use null
-                            val scale = minOf(1f, 1024f / maxOf(bmp.width, bmp.height))
-                            val scaled = if (scale < 1f) {
-                                Bitmap.createScaledBitmap(
-                                    bmp, (bmp.width * scale).toInt(),
-                                    (bmp.height * scale).toInt(), true,
-                                )
-                            } else bmp
-                            val out = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                            "data:image/jpeg;base64," +
-                                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                        }
-                    }.getOrNull()
+                    try {
+                        val bmp = com.xthlove.flymemusic.data.PhotoImport
+                            .decodeFromUri(context, uri, 1024)
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                        bmp.recycle()
+                        "data:image/jpeg;base64," +
+                            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    } catch (e: com.xthlove.flymemusic.data.PhotoImportException) {
+                        error = e.message
+                        null
+                    } catch (e: Exception) {
+                        null
+                    }
                 }
-                if (dataUrl != null) pendingImage = dataUrl else vm.toast("图片没读出来，换一张试试")
+                if (dataUrl != null) {
+                    pendingImage = dataUrl
+                } else {
+                    vm.toast(error ?: "图片没读出来，换一张试试")
+                }
             }
         }
     }
 
     fun sendCurrent() {
+        // 用户发新消息立刻打断朗读，不跟回复抢话
+        tts.interrupt()
         val text = input
         val image = pendingImage
         if (text.isBlank() && image == null) return
-        input = ""
-        pendingImage = null
-        engine.send(text, image)
+        // 忙碌期发送排队一条（引擎受理才清输入/草稿）；
+        // 已有一条排队时引擎拒绝并提示，输入原样保留不丢
+        if (engine.send(text, image)) {
+            input = ""
+            pendingImage = null
+            engine.aiStore.saveDraft(inputConversationId, "")
+            stickToBottom = true
+        }
     }
 
     // 大屏双栏：左对话列表 + 右聊天；手机/平板单栏（列表走历史弹层）
@@ -304,16 +485,19 @@ fun AiPage(vm: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassCircleButton(Icons.Outlined.ArrowBack, "返回") { vm.back() }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .clickable { showModels = true }.padding(vertical = 2.dp),
+                Modifier.weight(1f).clip(RoundedCornerShape(FlymeTokens.radiusCover))
+                    .flymeClickable(
+                        "切换模型，当前 ${activeCfg.name}", mergeDescendants = false,
+                    ) { showModels = true }
+                    .padding(vertical = 2.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AiGlowDot(size = 18, active = busy)
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        "AI 助手", fontSize = 17.sp, lineHeight = 22.sp,
+                        "AI 助手", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Icon(
@@ -321,10 +505,12 @@ fun AiPage(vm: AppViewModel) {
                         tint = c.ink3, modifier = Modifier.size(17.dp),
                     )
                 }
+                // 顶栏只留人话：模型名；连不上时说清下一步，不拼技术串
                 Text(
-                    "${activeCfg.name}${activeCfg.modelId.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}" +
-                        if (connState.startsWith("已连接")) "" else " · $connState",
-                    fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                    if (connState.startsWith("已连接")) activeCfg.name
+                    else "连接有问题，点这里看看",
+                    style = FlymeType.micro,
+                    color = if (connState.startsWith("已连接")) c.ink2 else c.warn,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -337,7 +523,7 @@ fun AiPage(vm: AppViewModel) {
         if (playerState.current != null && messages.isNotEmpty()) {
             Text(
                 "正在播放《${playerState.current!!.name}》，可以直接问我这首歌",
-                fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
+                style = FlymeType.micro, color = c.ink3,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp),
             )
@@ -348,67 +534,117 @@ fun AiPage(vm: AppViewModel) {
             Box(Modifier.weight(1f)) {
                 AiWelcome(
                     busy = busy,
+                    // 带当前播放/一起听/时段/偏好的动态建议，非写死文案
+                    suggestions = remember(
+                        playerState.current?.key, favorites.size,
+                    ) { engine.entrySuggestions() },
                     onPick = { engine.send(it) },
                 )
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(top = 14.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    AiMessage(
-                        vm = vm, msg = msg, busy = busy,
-                        isLast = msg.id == messages.lastOrNull()?.id,
-                        favoriteKeys = favorites.map { it.key }.toSet(),
-                    )
-                }
-            }
-        }
-
-        // ---------- 一句话点歌快捷（默认收起，展开输入场景开播） ----------
-        SceneRadioCard(vm, collapsible = true)
-        Spacer(Modifier.height(4.dp))
-
-        // ---------- 快捷指令 ----------
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val chips = listOf(
-                "帮我找歌" to "帮我找一些好听的歌",
-                "创建歌单" to "给我创建一个适合冬天晚上听的情歌歌单，20 首左右",
-                "分析歌词" to "分析一下当前这首歌的歌词讲的是什么",
-                "推荐音乐" to "根据我的听歌习惯推荐一些音乐",
-                "分析我的音乐品味" to "分析一下我的音乐品味",
-            )
-            chips.forEach { (label, prompt) ->
-                Box(
-                    Modifier.height(38.dp)
-                        .flymeClickable(label, enabled = !busy) { engine.send(prompt) }
-                        .shadow(3.dp, RoundedCornerShape(999.dp),
-                            ambientColor = Color(0x14111114), spotColor = Color(0x14111114))
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(c.glassBrush())
-                        .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
+            Box(Modifier.weight(1f)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    Text(label, fontSize = 13.sp, lineHeight = 17.sp,
-                        fontWeight = FontWeight.Medium, color = c.ink)
+                    items(messages, key = { it.id }) { msg ->
+                        AiMessage(
+                            vm = vm, msg = msg, busy = busy,
+                            isLast = msg.id == messages.lastOrNull()?.id,
+                            favoriteKeys = favorites.map { it.key }.toSet(),
+                        )
+                    }
+                }
+                // 上滑看历史时流式回复不抢滚，底部浮「回到底部」胶囊；
+                // 点按平滑滚回并恢复粘底跟随
+                // 全限定名：避免外层 ColumnScope.AnimatedVisibility 扩展抢占
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !stickToBottom && !nearBottom,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                    enter = fadeIn(FlymeMotion.tweenFast(motion)) +
+                        slideInVertically(FlymeMotion.tweenFast(motion)) { it / 2 },
+                    exit = fadeOut(FlymeMotion.tweenMicro(motion)) +
+                        slideOutVertically(FlymeMotion.tweenMicro(motion)) { it / 2 },
+                ) {
+                    Row(
+                        Modifier
+                            .shadow(
+                                4.dp, RoundedCornerShape(FlymeTokens.radiusChip),
+                                ambientColor = Color(0x1F111114),
+                                spotColor = Color(0x1F111114),
+                            )
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                            .background(c.inkBrush())
+                            .flymeClickable(
+                                if (busy) "正在回复，回到底部看最新"
+                                else "回到底部",
+                            ) {
+                                stickToBottom = true
+                                scope.launch {
+                                    programmaticScroll = true
+                                    try {
+                                        listState.animateScrollToItem(
+                                            messages.lastIndex, Int.MAX_VALUE,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        /* 列表未就绪时下一轮跟随补上 */
+                                    } finally {
+                                        programmaticScroll = false
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.KeyboardArrowDown, null,
+                            tint = c.onInk, modifier = Modifier.size(17.dp),
+                        )
+                        Text(
+                            if (busy) "正在回复 · 回到底部" else "回到底部",
+                            style = FlymeType.caption,
+                            fontWeight = FontWeight.SemiBold, color = c.onInk,
+                        )
+                    }
                 }
             }
         }
 
-        // ---------- 语音开关：连续对话 / 朗读回复 / 自动发送 ----------
+        // ---------- 底部两层之一：快捷行（一句话点歌 / 快捷指令 / 语音开关同一行横滑） ----------
+        // 欢迎页已有建议卡，空对话时不再重复出快捷 chips，只留点歌与语音
+        var showSceneRadio by remember { mutableStateOf(false) }
+        if (showSceneRadio) {
+            SceneRadioCard(vm, collapsible = false)
+            Spacer(Modifier.height(8.dp))
+        }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
+                .padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            AiQuickChip("一句话点歌", active = showSceneRadio) {
+                showSceneRadio = !showSceneRadio
+            }
+            if (messages.isNotEmpty()) {
+                // 快捷行同样带上下文（当前歌/一起听/时段），非写死五句
+                val chips = remember(playerState.current?.key) {
+                    engine.entrySuggestions()
+                }
+                chips.forEach { prompt ->
+                    // 忙碌期点快捷指令排队一条，不禁用不丢弃
+                    AiQuickChip(prompt) { engine.send(prompt) }
+                }
+            }
+            Box(
+                Modifier.width(0.5.dp).height(26.dp).background(c.hairline),
+            )
             AiVoiceToggle(
                 Icons.Outlined.GraphicEq, "连续语音", continuous,
             ) { on ->
@@ -422,6 +658,7 @@ fun AiPage(vm: AppViewModel) {
                     vm.toast("连续语音已开启，说完自动发送，回复后继续听")
                     if (!busy && !listening) requestListen()
                 } else {
+                    voice.stop()
                     speechRecognizer?.stopListening()
                     listening = false
                     tts.stop()
@@ -447,7 +684,7 @@ fun AiPage(vm: AppViewModel) {
             if (listening) {
                 Text(
                     "正在听…说完自动发送",
-                    fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                    style = FlymeType.caption, color = c.warn,
                     modifier = Modifier.padding(top = 9.dp)
                         .a11yLiveRegion("正在聆听"),
                 )
@@ -464,6 +701,38 @@ fun AiPage(vm: AppViewModel) {
                 },
             ),
         ) {
+            // 排队条：忙碌期排队的那条可见可取消，取消后文字放回输入框
+            queuedText?.let { queued ->
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                        .background(c.insetBrush())
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule, null,
+                        tint = c.ink2, modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "排队中，回复完自动发送：$queued",
+                        style = FlymeType.caption, color = c.ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                            .a11yLiveRegion("有一条消息排队中，回复结束后自动发送"),
+                    )
+                    InsetIconButton(
+                        icon = Icons.Outlined.Close, desc = "取消排队并放回输入框",
+                        visualSize = 32, touchSize = 40, iconSize = 16,
+                    ) {
+                        engine.cancelQueued()?.let { text ->
+                            input = if (input.isBlank()) text
+                            else "$input\n$text"
+                        }
+                    }
+                }
+            }
             if (pendingImage != null) {
                 Row(
                     Modifier.padding(start = 6.dp, bottom = 6.dp),
@@ -471,10 +740,10 @@ fun AiPage(vm: AppViewModel) {
                 ) {
                     Icon(Icons.Outlined.Image, null, tint = c.ink2, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("已添加图片", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                    Text("已添加图片", style = FlymeType.caption, color = c.ink2)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        "移除", fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                        "移除", style = FlymeType.caption, color = c.warn,
                         modifier = Modifier.clickable { pendingImage = null },
                     )
                 }
@@ -500,6 +769,7 @@ fun AiPage(vm: AppViewModel) {
                     active = listening,
                 ) {
                     if (listening) {
+                        voice.stop()
                         speechRecognizer?.stopListening(); listening = false
                     } else {
                         requestListen()
@@ -509,14 +779,12 @@ fun AiPage(vm: AppViewModel) {
                     if (input.isEmpty()) {
                         Text(
                             if (listening) "正在听你说…" else "想听什么，或者问问这首歌…",
-                            fontSize = 15.sp, lineHeight = 20.sp, color = c.ink3,
+                            style = FlymeType.body, color = c.ink3,
                         )
                     }
                     BasicTextField(
                         value = input, onValueChange = { input = it },
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
-                        ),
+                        textStyle = FlymeType.body.copy(color = c.ink),
                         cursorBrush = SolidColor(c.ink),
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth().semantics {
@@ -529,6 +797,16 @@ fun AiPage(vm: AppViewModel) {
                         icon = Icons.Outlined.Stop, desc = "停止生成",
                         size = 44, iconSize = 18,
                     ) { engine.stop(); tts.stop() }
+                    // 忙碌期有输入时同时给排队发送钮：排一条，
+                    // 当前回复结束后自动发出，不用等、也不丢字
+                    if (input.isNotBlank() || pendingImage != null) {
+                        Spacer(Modifier.width(6.dp))
+                        InkCircleButton(
+                            icon = Icons.Outlined.ArrowUpward,
+                            desc = "排队发送，回复结束后自动发出",
+                            size = 44, iconSize = 20,
+                        ) { sendCurrent() }
+                    }
                 } else {
                     val canSend = input.isNotBlank() || pendingImage != null
                     if (canSend) {
@@ -538,9 +816,9 @@ fun AiPage(vm: AppViewModel) {
                         ) { sendCurrent() }
                     } else {
                         InsetIconButton(
-                            icon = Icons.Outlined.ArrowUpward, desc = "发送消息",
+                            icon = Icons.Outlined.ArrowUpward, desc = "发送消息（先输入内容）",
                             visualSize = 44, touchSize = 44, iconSize = 20,
-                            tint = c.ink3,
+                            tint = c.ink3, enabled = false,
                         ) { }
                     }
                 }
@@ -562,18 +840,18 @@ fun AiPage(vm: AppViewModel) {
     }
 }
 
-/** 克制的智能光点：极淡多色晕染，思考时缓慢呼吸，只作点缀。 */
+/** 克制的智能光点：极淡多色晕染，思考时缓慢呼吸，只作点缀。
+ *  减少动效/退后台时静止，不跑无限呼吸。 */
 @Composable
 private fun AiGlowDot(size: Int, active: Boolean) {
-    val transition = rememberInfiniteTransition(label = "glow")
-    val breathe by transition.animateFloat(
-        initialValue = 0.75f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(if (active) 900 else 2600, easing = LinearEasing),
-            RepeatMode.Reverse,
-        ),
-        label = "breathe",
-    )
+    val breathe = if (rememberFlymeMotionEnabled() && rememberFlymeResumed()) {
+        val transition = rememberInfiniteTransition(label = "glow")
+        transition.animateFloat(
+            initialValue = 0.75f, targetValue = 1f,
+            animationSpec = FlymeMotion.breatheSpec(active),
+            label = "breathe",
+        ).value
+    } else 0.9f
     Canvas(Modifier.size(size.dp)) {
         val center = Offset(this.size.width / 2, this.size.height / 2)
         val radius = this.size.minDimension / 2 * breathe
@@ -585,11 +863,11 @@ private fun AiGlowDot(size: Int, active: Boolean) {
                 ),
                 center = center,
             ),
-            radius = radius, center = center, alpha = 0.9f,
+            radius = radius, center = center, alpha = 0.55f,
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.9f), Color.White.copy(alpha = 0f)),
+                colors = listOf(Color.White.copy(alpha = 0.5f), Color.White.copy(alpha = 0f)),
                 center = center, radius = radius * 0.85f,
             ),
             radius = radius * 0.85f, center = center,
@@ -602,70 +880,73 @@ private fun AiGlowDot(size: Int, active: Boolean) {
 @Composable
 private fun AiWelcome(
     busy: Boolean,
+    suggestions: List<String>,
     onPick: (String) -> Unit,
 ) {
     val c = LocalFlyme.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(top = 30.dp, bottom = 12.dp),
+            .padding(top = 28.dp, bottom = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AiGlowDot(size = 26, active = busy)
             Spacer(Modifier.width(9.dp))
             Text(
-                "Flyme Music AI 助手", fontSize = 13.sp, lineHeight = 17.sp,
+                "Flyme Music AI 助手", style = FlymeType.caption,
                 fontWeight = FontWeight.SemiBold, color = c.ink2,
             )
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "想听点什么？", fontSize = 33.sp, lineHeight = 40.sp,
+            "想听点什么？", style = FlymeType.display,
             fontWeight = FontWeight.Bold, color = c.ink,
         )
         Spacer(Modifier.height(8.dp))
         Text(
             "找歌、建歌单、聊歌词，或者按你的品味挑几首。\n直接说就行，歌曲都来自真实音源。",
-            fontSize = 15.sp, lineHeight = 22.sp, color = c.ink2,
+            style = FlymeType.body, color = c.ink2,
         )
 
         Spacer(Modifier.height(28.dp))
         Text(
-            "试试这样说", fontSize = 21.sp, lineHeight = 27.sp,
+            "试试这样说", style = FlymeType.section,
             fontWeight = FontWeight.SemiBold, color = c.ink,
         )
         Spacer(Modifier.height(12.dp))
-        val suggestions = listOf(
-            Icons.Outlined.Nightlight to "推荐一些适合晚上听的歌",
-            Icons.Outlined.FavoriteBorder to "找一些和《晴天》类似的音乐",
-            Icons.Outlined.QueueMusic to "建一个周杰伦情歌歌单，20 首",
-            Icons.Outlined.AutoAwesome to "我现在想听伤感的歌，帮我挑挑",
+        val icons = listOf(
+            Icons.Outlined.Nightlight, Icons.Outlined.FavoriteBorder,
+            Icons.Outlined.QueueMusic, Icons.Outlined.AutoAwesome,
+            Icons.Outlined.GraphicEq,
         )
+        val suggestionItems = suggestions.mapIndexed { i, text ->
+            icons[i % icons.size] to text
+        }
         FlymeCard(Modifier.fillMaxWidth()) {
             Column {
-                suggestions.forEachIndexed { index, (icon, text) ->
+                suggestionItems.forEachIndexed { index, (icon, text) ->
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable(enabled = !busy) { onPick(text) }
-                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                            .flymeClickable(text) { onPick(text) } // 忙碌期排队发送
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
-                                .background(c.inset),
+                            Modifier.size(38.dp).clip(RoundedCornerShape(FlymeTokens.radiusCover))
+                                .background(c.insetBrush()),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(icon, null, tint = c.ink, modifier = Modifier.size(19.dp))
                         }
-                        Spacer(Modifier.width(13.dp))
+                        Spacer(Modifier.width(12.dp))
                         Text(
-                            text, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
+                            text, style = FlymeType.body, color = c.ink,
                             modifier = Modifier.weight(1f),
                         )
-                        Text("›", fontSize = 20.sp, lineHeight = 24.sp, color = c.ink3)
+                        FlymeChevron()
                     }
-                    if (index < suggestions.lastIndex) {
+                    if (index < suggestionItems.lastIndex) {
                         Box(
-                            Modifier.fillMaxWidth().padding(start = 67.dp, end = 16.dp)
+                            Modifier.fillMaxWidth().padding(start = 66.dp, end = 16.dp)
                                 .height(0.5.dp).background(c.hairline),
                         )
                     }
@@ -683,6 +964,7 @@ private fun AiMessage(
     favoriteKeys: Set<String>,
 ) {
     val c = LocalFlyme.current
+    val tint = LocalGlobalTint.current
     val engine = vm.ai
     val clipboard = LocalClipboardManager.current
     if (msg.role == "user") {
@@ -690,7 +972,7 @@ private fun AiMessage(
             Box(
                 Modifier.widthIn(max = 300.dp)
                     .clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp))
-                    .background(c.ink)
+                    .background(c.selectedBrush(tint))
                     .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
                 Column {
@@ -703,7 +985,7 @@ private fun AiMessage(
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                "图片", fontSize = 12.sp, lineHeight = 15.sp,
+                                "图片", style = FlymeType.micro,
                                 color = if (c.dark) Color(0xFF111114) else Color.White.copy(alpha = 0.75f),
                             )
                         }
@@ -711,7 +993,7 @@ private fun AiMessage(
                     }
                     if (msg.text.isNotBlank()) {
                         Text(
-                            msg.text, fontSize = 15.sp, lineHeight = 21.sp,
+                            msg.text, style = FlymeType.body,
                             color = if (c.dark) Color(0xFF111114) else Color.White,
                         )
                     }
@@ -727,7 +1009,7 @@ private fun AiMessage(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AiGlowDot(size = 16, active = true)
                 Spacer(Modifier.width(8.dp))
-                Text(msg.toolStatus!!, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                Text(msg.toolStatus!!, style = FlymeType.caption, color = c.ink2)
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -737,48 +1019,70 @@ private fun AiMessage(
                 MarkdownText(msg.text, streaming = streaming)
             }
         }
-        msg.preview?.let {
-            Spacer(Modifier.height(14.dp))
-            AiPlaylistPreviewCard(vm, msg)
+        // 多工具卡片：歌单预览/待确认/歌曲组各渲染各的，互不覆盖
+        // （旧版 tracks 卡在有 preview 时直接隐藏，多工具结果丢一半）
+        val previews = msg.previews.ifEmpty {
+            listOfNotNull(msg.preview)
         }
-        msg.pending?.let { pending ->
-            Spacer(Modifier.height(14.dp))
+        previews.forEach { preview ->
+            Spacer(Modifier.height(12.dp))
+            AiPlaylistPreviewCard(vm, msg, preview)
+        }
+        val pendings = msg.pendings.ifEmpty {
+            listOfNotNull(msg.pending)
+        }
+        pendings.forEach { pending ->
+            Spacer(Modifier.height(12.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp)) {
+                Column(Modifier.padding(16.dp)) {
                     Text(
-                        pending.title, fontSize = 16.sp, lineHeight = 21.sp,
+                        pending.title, style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         pending.tracks.take(5).joinToString("、") { "《${it.name}》" } +
                             if (pending.tracks.size > 5) " 等 ${pending.tracks.size} 首" else "",
-                        fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(14.dp))
                     if (pending.done) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Check, null, tint = c.emerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("已完成", fontSize = 14.sp, lineHeight = 18.sp, color = c.emerald)
+                            Text("已完成", style = FlymeType.label, color = c.emerald)
                         }
                     } else {
-                        InkPillButton("确认") { engine.confirmPending(msg) }
+                        InkPillButton("确认") { engine.confirmPending(msg, pending) }
                     }
                 }
             }
         }
-        if (msg.tracks.isNotEmpty() && msg.preview == null) {
-            Spacer(Modifier.height(14.dp))
+        val trackGroups = msg.trackGroups.ifEmpty {
+            if (msg.tracks.isNotEmpty()) {
+                listOf(com.xthlove.flymemusic.ai.AiTrackGroup("歌曲", msg.tracks))
+            } else emptyList()
+        }
+        trackGroups.forEach { group ->
+            Spacer(Modifier.height(12.dp))
+            if (trackGroups.size > 1) {
+                Text(
+                    group.title, style = FlymeType.label,
+                    fontWeight = FontWeight.SemiBold, color = c.ink2,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+            }
             FlymeCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 6.dp)) {
-                    msg.tracks.take(12).forEachIndexed { index, track ->
+                    group.tracks.take(12).forEachIndexed { index, track ->
                         AiTrackRow(
                             vm = vm, track = track,
                             isFavorite = track.key in favoriteKeys,
-                            onPlay = { vm.player.playClicked(msg.tracks, track, index) },
+                            onPlay = {
+                                vm.player.playClicked(group.tracks, track, index)
+                            },
                         )
-                        if (index < minOf(msg.tracks.size, 12) - 1) {
+                        if (index < minOf(group.tracks.size, 12) - 1) {
                             Box(
                                 Modifier.fillMaxWidth().padding(start = 79.dp, end = 16.dp)
                                     .height(0.5.dp).background(c.hairline),
@@ -787,8 +1091,10 @@ private fun AiMessage(
                     }
                 }
             }
+        }
+        if (msg.tracks.isNotEmpty()) {
             Row(
-                Modifier.padding(top = 10.dp),
+                Modifier.padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AiMiniChip(Icons.Filled.PlayArrow, "全部播放") {
@@ -813,17 +1119,17 @@ private fun AiMessage(
                         vm.toast("记下了，以后少推这类")
                     }
                     AiMiniChip(Icons.Outlined.Refresh, "换一批") {
-                        if (!busy) engine.send("换一批推荐，不要刚才那些")
+                        engine.send("换一批推荐，不要刚才那些")
                     }
                     AiMiniChip(Icons.Outlined.AutoAwesome, "更多类似") {
-                        if (!busy) engine.send("再来一些和刚才推荐类似风格的歌")
+                        engine.send("再来一些和刚才推荐类似风格的歌")
                     }
                 }
             }
         }
         if (msg.error != null) {
             Spacer(Modifier.height(10.dp))
-            Text(msg.error!!, fontSize = 13.sp, lineHeight = 18.sp, color = c.warn)
+            Text(msg.error!!, style = FlymeType.caption, color = c.warn)
         }
         if (!busy && msg.text.isNotBlank()) {
             // 纯图标圆钮，无文字标签（读屏标签保留）
@@ -878,18 +1184,18 @@ private fun AiTrackRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(cover, track.name, 48, 10)
+        CoverImage(cover, track.name, 48, FlymeTokens.radiusCover.value.toInt())
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                track.name, fontSize = 15.sp, lineHeight = 20.sp,
+                track.name, style = FlymeType.body,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 if (track.album.isNotBlank()) "${track.artistText} · ${track.album}"
                 else track.artistText,
-                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -908,7 +1214,7 @@ private fun AiTrackRow(
             ) { showMenu = true }
             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                 DropdownMenuItem(
-                    text = { Text("加入播放队列") },
+                    text = { Text("加入播放队列", style = FlymeType.body) },
                     onClick = {
                         showMenu = false
                         vm.player.enqueue(listOf(track))
@@ -916,12 +1222,12 @@ private fun AiTrackRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("添加到歌单") },
+                    text = { Text("添加到歌单", style = FlymeType.body) },
                     onClick = { showMenu = false; showAddTo = true },
                 )
                 if (track.albumId.isNotBlank()) {
                     DropdownMenuItem(
-                        text = { Text("查看专辑") },
+                        text = { Text("查看专辑", style = FlymeType.body) },
                         onClick = {
                             showMenu = false
                             vm.navigate(Screen.AlbumDetail(track.albumId))
@@ -930,7 +1236,7 @@ private fun AiTrackRow(
                 }
                 if (track.artistIds.isNotEmpty()) {
                     DropdownMenuItem(
-                        text = { Text("查看歌手") },
+                        text = { Text("查看歌手", style = FlymeType.body) },
                         onClick = {
                             showMenu = false
                             vm.navigate(
@@ -954,11 +1260,11 @@ private fun AddToPlaylistDialog(vm: AppViewModel, track: Track, onDismiss: () ->
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("添加到歌单") },
+        title = { Text("添加到歌单", style = FlymeType.sheetTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (playlists.isEmpty()) {
-                    Text("还没有自建歌单，在下方新建一个。", fontSize = 14.sp, lineHeight = 19.sp)
+                    Text("还没有自建歌单，在下方新建一个。", style = FlymeType.label)
                 }
                 playlists.forEach { p ->
                     Row(
@@ -966,18 +1272,18 @@ private fun AddToPlaylistDialog(vm: AppViewModel, track: Track, onDismiss: () ->
                             vm.store.addToPlaylist(p.id, track)
                             vm.toast("已加入《${p.name}》")
                             onDismiss()
-                        }.padding(vertical = 11.dp),
+                        }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Outlined.QueueMusic, null, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("${p.name}（${p.tracks.size} 首）", fontSize = 15.sp, lineHeight = 20.sp)
+                        Text("${p.name}（${p.tracks.size} 首）", style = FlymeType.body)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
+                FlymeTextField(
                     value = newName, onValueChange = { newName = it },
-                    label = { Text("新建歌单名") }, singleLine = true,
+                    label = "新建歌单名", singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -999,29 +1305,30 @@ private fun AddToPlaylistDialog(vm: AppViewModel, track: Track, onDismiss: () ->
 }
 
 @Composable
-private fun AiPlaylistPreviewCard(vm: AppViewModel, msg: AiMsg) {
+private fun AiPlaylistPreviewCard(
+    vm: AppViewModel, msg: AiMsg, preview: AiPlaylistPreview,
+) {
     val c = LocalFlyme.current
-    val preview = msg.preview ?: return
     val favorites by vm.store.favorites.collectAsState()
     FlymeCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 6.dp)) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        preview.name, fontSize = 17.sp, lineHeight = 22.sp,
+                        preview.name, style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         modifier = Modifier.weight(1f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${preview.tracks.size} 首", fontSize = 13.sp, lineHeight = 17.sp,
+                        "${preview.tracks.size} 首", style = FlymeType.caption,
                         color = c.ink2,
                     )
                 }
                 if (preview.description.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        preview.description, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        preview.description, style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
@@ -1041,24 +1348,24 @@ private fun AiPlaylistPreviewCard(vm: AppViewModel, msg: AiMsg) {
             if (preview.tracks.size > 8) {
                 Text(
                     "还有 ${preview.tracks.size - 8} 首…",
-                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
-                    modifier = Modifier.padding(start = 18.dp, top = 6.dp),
+                    style = FlymeType.caption, color = c.ink3,
+                    modifier = Modifier.padding(start = 16.dp, top = 6.dp),
                 )
             }
             Row(
-                Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 InkPillButton("一键播放") { vm.player.playQueue(preview.tracks, 0) }
                 if (preview.savedPlaylistId.isBlank()) {
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
-                            .clickable { vm.ai.savePreview(msg) }
-                            .padding(horizontal = 22.dp, vertical = 12.dp),
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.insetBrush())
+                            .clickable { vm.ai.savePreview(msg, preview) }
+                            .padding(horizontal = 20.dp, vertical = 11.dp),
                     ) {
                         Text(
-                            "保存歌单", fontSize = 15.sp, lineHeight = 19.sp,
+                            "保存歌单", style = FlymeType.label,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                     }
@@ -1066,7 +1373,7 @@ private fun AiPlaylistPreviewCard(vm: AppViewModel, msg: AiMsg) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Check, null, tint = c.emerald, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("已保存", fontSize = 14.sp, lineHeight = 18.sp, color = c.emerald)
+                        Text("已保存", style = FlymeType.label, color = c.emerald)
                     }
                 }
             }
@@ -1074,7 +1381,7 @@ private fun AiPlaylistPreviewCard(vm: AppViewModel, msg: AiMsg) {
     }
 }
 
-// ---------------- 轻量 Markdown（正文 16/24，流式光标） ----------------
+// ---------------- 轻量 Markdown（正文 15/22，流式光标） ----------------
 
 @Composable
 private fun MarkdownText(markdown: String, streaming: Boolean = false) {
@@ -1083,25 +1390,91 @@ private fun MarkdownText(markdown: String, streaming: Boolean = false) {
     val cleaned = remember(markdown, streaming) {
         AiTextCleaner.visible(markdown, streaming)
     }
-    val transition = rememberInfiniteTransition(label = "cursor")
-    val cursorAlpha by transition.animateFloat(
-        initialValue = 1f, targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(530, easing = LinearEasing), RepeatMode.Reverse),
-        label = "cursorAlpha",
+    val motionIntensity = rememberFlymeMotionIntensity()
+    val resumed = rememberFlymeResumed()
+    // 流式光标：只在真流式且拉满档时闪烁（旧版每条历史回复都
+    // 各跑一条）；克制档停装饰循环、关闭档/退后台光标静止常亮，
+    // 仍表明正在生成。
+    val cursorAlpha = if (streaming && motionIntensity >= 2 && resumed) {
+        val transition = rememberInfiniteTransition(label = "cursor")
+        transition.animateFloat(
+            initialValue = 1f, targetValue = 0f,
+            animationSpec = FlymeMotion.cursorSpec(),
+            label = "cursorAlpha",
+        ).value
+    } else 1f
+    // 打字机（动效 30）：真实流式块逐字揭示，与原逐词浮现融合
+    // 为一层——未打出的尾字透明、刚打出的 8 字由淡到实（下限
+    // 0.35 保证可读）；正文始终完整在 AnnotatedString 里，
+    // 不切片、不挡选中复制、布局不跳，停流即落定全实。
+    // 历史回复 streaming=false 直接全实，不播入场。
+    val typewriterHidden by rememberTypewriterHidden(
+        textLength = cleaned.length,
+        streaming = streaming,
+        intensity = motionIntensity,
+        resumed = resumed,
     )
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         var inCode = false
         val codeBuf = StringBuilder()
         val lines = cleaned.lines()
+        // 未打出字数按原始行从尾部往前分摊（跨行块也逐行藏尾），
+        // 渲染行因标记剥离略短时至多多藏标记字数，瞬态可接受
+        val suffixAfter = IntArray(lines.size)
+        var suffix = 0
+        for (i in lines.lastIndex downTo 0) {
+            suffixAfter[i] = suffix
+            suffix += lines[i].length + 1
+        }
         lines.forEachIndexed { lineIndex, rawLine ->
             val line = rawLine.trimEnd()
             val isLastLine = lineIndex == lines.lastIndex
+            val hiddenInLine = (typewriterHidden - suffixAfter[lineIndex])
+                .coerceIn(0, rawLine.length)
             fun withCursor(text: AnnotatedString): AnnotatedString =
-                if (streaming && isLastLine) {
+                if (streaming && (isLastLine || hiddenInLine > 0)) {
                     buildAnnotatedString {
                         append(text)
-                        withStyle(SpanStyle(color = c.ink.copy(alpha = cursorAlpha))) {
-                            append(" ▍")
+                        if (hiddenInLine > 0 && text.isNotEmpty()) {
+                            val hideStart =
+                                maxOf(0, text.length - hiddenInLine)
+                            // 刚打出的字渐实（原逐词浮现融合于此）：
+                            // 前锋前 8 字 alpha 0.35→1，只叠颜色，
+                            // 不动字重/字体样式
+                            val settleStart = maxOf(0, hideStart - 8)
+                            val settleCount = hideStart - settleStart
+                            for (i in settleStart until hideStart) {
+                                val alpha = 0.35f + 0.65f *
+                                    (i - settleStart + 1).toFloat() /
+                                    settleCount
+                                if (alpha < 1f) {
+                                    addStyle(
+                                        SpanStyle(
+                                            color = c.ink.copy(alpha = alpha),
+                                        ),
+                                        i, i + 1,
+                                    )
+                                }
+                            }
+                            // 未打出的尾字透明但仍在文本里：
+                            // 选中复制拿到的是完整真实内容
+                            if (hideStart < text.length) {
+                                addStyle(
+                                    SpanStyle(
+                                        color = c.ink.copy(alpha = 0f),
+                                    ),
+                                    hideStart, text.length,
+                                )
+                            }
+                        }
+                        if (isLastLine) {
+                            withStyle(
+                                SpanStyle(
+                                    color = c.ink.copy(alpha = cursorAlpha),
+                                ),
+                            ) {
+                                append(" ▍")
+                            }
                         }
                     }
                 } else text
@@ -1109,12 +1482,12 @@ private fun MarkdownText(markdown: String, streaming: Boolean = false) {
                 line.startsWith("```") -> {
                     if (inCode) {
                         Box(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                .background(c.inset).padding(14.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(FlymeTokens.radiusCover))
+                                .background(c.insetBrush()).padding(12.dp),
                         ) {
                             Text(
                                 codeBuf.toString().trimEnd(),
-                                fontSize = 13.sp, lineHeight = 18.sp,
+                                style = FlymeType.caption,
                                 fontFamily = FontFamily.Monospace, color = c.ink,
                             )
                         }
@@ -1126,12 +1499,12 @@ private fun MarkdownText(markdown: String, streaming: Boolean = false) {
                 line.isBlank() -> Spacer(Modifier.height(3.dp))
                 line.startsWith("### ") -> Text(
                     withCursor(inlineMarkdown(line.removePrefix("### "))),
-                    fontSize = 17.sp, lineHeight = 22.sp,
+                    style = FlymeType.cardTitle,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                 )
                 line.startsWith("## ") || line.startsWith("# ") -> Text(
                     withCursor(inlineMarkdown(line.removePrefix("## ").removePrefix("# "))),
-                    fontSize = 20.sp, lineHeight = 26.sp,
+                    style = FlymeType.sheetTitle,
                     fontWeight = FontWeight.Bold, color = c.ink,
                 )
                 line.startsWith("> ") -> Row {
@@ -1142,40 +1515,40 @@ private fun MarkdownText(markdown: String, streaming: Boolean = false) {
                     Spacer(Modifier.width(10.dp))
                     Text(
                         withCursor(inlineMarkdown(line.removePrefix("> "))),
-                        fontSize = 15.sp, lineHeight = 22.sp, color = c.ink2,
+                        style = FlymeType.body, color = c.ink2,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 line.matches(Regex("""^[-*•]\s+.*""")) -> Row {
-                    Text("•", fontSize = 16.sp, lineHeight = 24.sp, color = c.ink2)
+                    Text("•", style = FlymeType.body, color = c.ink2)
                     Spacer(Modifier.width(9.dp))
                     Text(
                         withCursor(inlineMarkdown(line.replace(Regex("""^[-*•]\s+"""), ""))),
-                        fontSize = 16.sp, lineHeight = 24.sp, color = c.ink,
+                        style = FlymeType.body, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 line.matches(Regex("""^\d+[.、]\s+.*""")) -> Row {
                     Text(
                         line.substringBefore(" ").substringBefore("、") + ".",
-                        fontSize = 16.sp, lineHeight = 24.sp, color = c.ink2,
+                        style = FlymeType.body, color = c.ink2,
                     )
                     Spacer(Modifier.width(9.dp))
                     Text(
                         withCursor(inlineMarkdown(line.replace(Regex("""^\d+[.、]\s+"""), ""))),
-                        fontSize = 16.sp, lineHeight = 24.sp, color = c.ink,
+                        style = FlymeType.body, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 else -> Text(
                     withCursor(inlineMarkdown(line)),
-                    fontSize = 16.sp, lineHeight = 24.sp, color = c.ink,
+                    style = FlymeType.body, color = c.ink,
                 )
             }
         }
         if (streaming && cleaned.isBlank()) {
             Text(
-                "▍", fontSize = 16.sp, lineHeight = 24.sp,
+                "▍", style = FlymeType.body,
                 color = c.ink.copy(alpha = cursorAlpha),
             )
         }
@@ -1199,7 +1572,7 @@ private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString
                 append(token.removeSurrounding("**"))
             }
             token.startsWith("`") -> withStyle(
-                SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                SpanStyle(fontFamily = FontFamily.Monospace, fontSize = FlymeType.caption.fontSize),
             ) { append(token.removeSurrounding("`")) }
             else -> append(token.substringAfter("[").substringBefore("]"))
         }
@@ -1223,17 +1596,17 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.air) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 36.dp),
+                .padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
             Text(
-                "选择模型", fontSize = 21.sp, lineHeight = 27.sp,
+                "选择模型", style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 "云端助手打开就能用；也可以接入你自己的模型，Key 只加密保存在这台手机里。",
-                fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(16.dp))
@@ -1245,16 +1618,18 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
-                                    engine.aiStore.setActive(cfg.id)
+                                    if (!engine.aiStore.setActive(cfg.id)) {
+                                        vm.toast("切换没能写入本机存储，重启后可能要再点一次")
+                                    }
                                     scope.launch { engine.refreshConnState() }
                                     onDismiss()
                                 }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
-                                    .background(c.inset),
+                                Modifier.size(38.dp).clip(RoundedCornerShape(FlymeTokens.radiusCover))
+                                    .background(c.insetBrush()),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -1263,10 +1638,10 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                                     null, tint = c.ink, modifier = Modifier.size(19.dp),
                                 )
                             }
-                            Spacer(Modifier.width(13.dp))
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    cfg.name, fontSize = 15.sp, lineHeight = 20.sp,
+                                    cfg.name, style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 Text(
@@ -1275,7 +1650,7 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                                         cfg.modelId.isNotBlank() -> cfg.modelId
                                         else -> "还没选模型，点右侧完成设置"
                                     } + if (usage.third > 0) " · 已聊 ${usage.third} 次" else "",
-                                    fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                                    style = FlymeType.micro, color = c.ink2,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1293,7 +1668,7 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         }
                         if (index < configs.lastIndex) {
                             Box(
-                                Modifier.fillMaxWidth().padding(start = 67.dp, end = 16.dp)
+                                Modifier.fillMaxWidth().padding(start = 66.dp, end = 16.dp)
                                     .height(0.5.dp).background(c.hairline),
                             )
                         }
@@ -1303,7 +1678,7 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(28.dp))
             Text(
-                "接入自己的模型", fontSize = 21.sp, lineHeight = 27.sp,
+                "接入自己的模型", style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -1318,20 +1693,20 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                                         id = preset.id + "-" + System.currentTimeMillis() % 100000,
                                     )
                                 }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                preset.name, fontSize = 15.sp, lineHeight = 20.sp,
+                                preset.name, style = FlymeType.body,
                                 color = c.ink, modifier = Modifier.weight(1f),
                             )
                             Text(
                                 if (preset.id == "ollama") "本地运行，免 Key"
                                 else "填 Key 自动选模型",
-                                fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
+                                style = FlymeType.micro, color = c.ink3,
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("›", fontSize = 20.sp, lineHeight = 24.sp, color = c.ink3)
+                            FlymeChevron()
                         }
                         if (index < AiModelConfig.presets().lastIndex) {
                             Box(
@@ -1343,39 +1718,36 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "让助手了解我的品味", fontSize = 15.sp, lineHeight = 20.sp,
+                            "让助手了解我的品味", style = FlymeType.body,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Text(
                             "参考你的收藏和听歌记录来推荐；关掉后不再参考",
-                            fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                            style = FlymeType.micro, color = c.ink2,
                         )
                     }
-                    Switch(
+                    FlymeSwitch(
                         checked = profileOn,
                         onCheckedChange = {
                             profileOn = it
                             engine.aiStore.profileEnabled = it
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedTrackColor = c.ink,
-                            checkedThumbColor = if (c.dark) Color(0xFF111114) else Color.White,
-                        ),
+                        desc = "让助手了解我的品味",
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
                 "隐私：Key 加密保存在本机，不会上传到我们的服务器；对话记录也只存在本机。",
-                fontSize = 12.sp, lineHeight = 17.sp, color = c.ink3,
+                style = FlymeType.micro, color = c.ink3,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -1386,12 +1758,20 @@ private fun AiModelSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             vm = vm, initial = cfg,
             onDismiss = { editing = null },
             onSaved = { saved, apiKey ->
-                engine.aiStore.upsertConfig(saved, apiKey)
-                engine.aiStore.setActive(saved.id)
-                editing = null
-                scope.launch { engine.refreshConnState() }
-                vm.toast("已切换到 ${saved.name}")
-                onDismiss()
+                // 保存失败（非 https 地址 / Key 加密失败）明确提示，
+                // 不关闭表单、不切换模型，绝不静默装作已保存
+                val saveError = engine.aiStore.upsertConfig(saved, apiKey)
+                if (saveError != null) {
+                    vm.toast(saveError)
+                } else {
+                    if (!engine.aiStore.setActive(saved.id)) {
+                        vm.toast("配置已保存，但切换没能写入本机存储，重启后可能要再点一次这个模型")
+                    }
+                    editing = null
+                    scope.launch { engine.refreshConnState() }
+                    vm.toast("已切换到 ${saved.name}")
+                    onDismiss()
+                }
             },
             onDelete = if (!cfg.builtin && configs.any { it.id == cfg.id }) {
                 {
@@ -1417,15 +1797,20 @@ private fun AiModelEditSheet(
 ) {
     val c = LocalFlyme.current
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(initial.name) }
-    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var modelId by remember { mutableStateOf(initial.modelId) }
-    var apiKey by remember { mutableStateOf("") }
-    val storedKey = remember { vm.ai.aiStore.keys.get(initial.id) }
-    var temperature by remember { mutableFloatStateOf(initial.temperature.toFloat()) }
-    var stream by remember { mutableStateOf(initial.stream) }
-    var tools by remember { mutableStateOf(initial.tools) }
-    var vision by remember { mutableStateOf(initial.vision) }
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var baseUrl by remember(initial.id) { mutableStateOf(initial.baseUrl) }
+    var modelId by remember(initial.id) { mutableStateOf(initial.modelId) }
+    var apiKey by remember(initial.id) { mutableStateOf("") }
+    val storedKey = remember(initial.id) { vm.ai.aiStore.keys.get(initial.id) }
+    // 存过但这次没读出来 != 没存：留空保存必须保留原 Key，
+    // 占位文案也要说清，免得用户以为 Key 丢了反复重新导入
+    val storedButUnreadable = remember(initial.id) {
+        storedKey.isBlank() && vm.ai.aiStore.keys.hasStored(initial.id)
+    }
+    var temperature by remember(initial.id) { mutableFloatStateOf(initial.temperature.toFloat()) }
+    var stream by remember(initial.id) { mutableStateOf(initial.stream) }
+    var tools by remember(initial.id) { mutableStateOf(initial.tools) }
+    var vision by remember(initial.id) { mutableStateOf(initial.vision) }
     var showAdvanced by remember { mutableStateOf(false) }
     var manualModel by remember { mutableStateOf(false) }
 
@@ -1443,6 +1828,7 @@ private fun AiModelEditSheet(
 
     fun fetchNow() {
         if (baseUrl.isBlank() || fetching) return
+        AiBaseUrl.errorOrNull(baseUrl)?.let { fetchError = it; return }
         fetching = true
         fetchError = null
         scope.launch {
@@ -1473,11 +1859,11 @@ private fun AiModelEditSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.air) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 36.dp),
+                .padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
             Text(
                 if (initial.builtin) "云端助手" else initial.name,
-                fontSize = 21.sp, lineHeight = 27.sp,
+                style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -1485,7 +1871,7 @@ private fun AiModelEditSheet(
             Text(
                 if (initial.builtin) "已经为你准备好，不用做任何设置，打开就能聊。"
                 else "填好 Key，模型列表会自动拉取，点选一个就能用。",
-                fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
@@ -1503,6 +1889,7 @@ private fun AiModelEditSheet(
                         SheetField(
                             "Key", apiKey, { apiKey = it },
                             if (storedKey.isNotBlank()) "已保存，留空不修改"
+                            else if (storedButUnreadable) "已保存（暂时读不出），留空保留原 Key"
                             else if (noKeyNeeded) "本地模型可留空"
                             else "粘贴服务商给你的 Key",
                             password = true,
@@ -1518,7 +1905,7 @@ private fun AiModelEditSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "模型", fontSize = 15.sp, lineHeight = 20.sp, color = c.ink2,
+                                "模型", style = FlymeType.body, color = c.ink2,
                                 modifier = Modifier.width(76.dp),
                             )
                             Column(Modifier.weight(1f)) {
@@ -1530,7 +1917,7 @@ private fun AiModelEditSheet(
                                             else -> "填好 Key 后自动获取"
                                         }
                                     },
-                                    fontSize = 15.sp, lineHeight = 20.sp,
+                                    style = FlymeType.body,
                                     fontWeight = if (modelId.isNotBlank()) FontWeight.SemiBold
                                     else FontWeight.Normal,
                                     color = if (modelId.isNotBlank()) c.ink else c.ink3,
@@ -1539,15 +1926,19 @@ private fun AiModelEditSheet(
                                 when {
                                     fetching -> Text(
                                         "正在向服务商确认可用模型",
-                                        fontSize = 12.sp, lineHeight = 15.sp, color = c.ink3,
+                                        style = FlymeType.micro, color = c.ink3,
                                     )
                                     fetchError != null -> Text(
-                                        fetchError!!, fontSize = 12.sp, lineHeight = 15.sp,
-                                        color = c.warn,
+                                        if (modelId.isNotBlank()) {
+                                            "没拉到最新模型列表，继续用已选的 $modelId，" +
+                                                "不用重新填 Key"
+                                        } else fetchError!!,
+                                        style = FlymeType.micro,
+                                        color = if (modelId.isNotBlank()) c.ink2 else c.warn,
                                     )
                                     fetchedModels.isNotEmpty() -> Text(
                                         "已获取 ${fetchedModels.size} 个模型，点选即可",
-                                        fontSize = 12.sp, lineHeight = 15.sp, color = c.emerald,
+                                        style = FlymeType.micro, color = c.emerald,
                                     )
                                 }
                             }
@@ -1556,7 +1947,7 @@ private fun AiModelEditSheet(
                                     Modifier.size(17.dp), color = c.ink, strokeWidth = 2.dp,
                                 )
                             } else if (fetchedModels.isNotEmpty()) {
-                                Text("›", fontSize = 20.sp, lineHeight = 24.sp, color = c.ink3)
+                                FlymeChevron()
                             }
                         }
                         if (fetchError != null && !fetching) {
@@ -1565,12 +1956,12 @@ private fun AiModelEditSheet(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 Text(
-                                    "重新获取", fontSize = 13.sp, lineHeight = 17.sp,
+                                    "重新获取", style = FlymeType.caption,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                     modifier = Modifier.clickable { fetchNow() },
                                 )
                                 Text(
-                                    "手动填写模型名", fontSize = 13.sp, lineHeight = 17.sp,
+                                    "手动填写模型名", style = FlymeType.caption,
                                     color = c.ink2,
                                     modifier = Modifier.clickable { manualModel = true },
                                 )
@@ -1588,19 +1979,19 @@ private fun AiModelEditSheet(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "Key 只加密保存在这台手机里，不会上传。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(FlymeTokens.radiusCover))
                         .clickable { showAdvanced = !showAdvanced }
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "更多设置", fontSize = 15.sp, lineHeight = 20.sp,
+                        "更多设置", style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
@@ -1626,16 +2017,19 @@ private fun AiModelEditSheet(
                             Column(Modifier.padding(vertical = 12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "回答的随意程度", fontSize = 15.sp, lineHeight = 20.sp,
+                                        "回答的随意程度", style = FlymeType.body,
                                         color = c.ink, modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         "%.1f".format(temperature),
-                                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                        style = FlymeType.caption, color = c.ink2,
                                     )
                                 }
                                 Slider(
                                     value = temperature, onValueChange = { temperature = it },
+                                    modifier = Modifier.a11ySlider(
+                                        "回复随机程度", "%.1f".format(temperature),
+                                    ),
                                     valueRange = 0f..1.5f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = c.ink, activeTrackColor = c.ink,
@@ -1644,11 +2038,11 @@ private fun AiModelEditSheet(
                                 )
                                 Row(Modifier.fillMaxWidth()) {
                                     Text(
-                                        "更稳妥", fontSize = 12.sp, lineHeight = 15.sp,
+                                        "更稳妥", style = FlymeType.micro,
                                         color = c.ink3, modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        "更有想象力", fontSize = 12.sp, lineHeight = 15.sp,
+                                        "更有想象力", style = FlymeType.micro,
                                         color = c.ink3,
                                     )
                                 }
@@ -1659,33 +2053,33 @@ private fun AiModelEditSheet(
             }
 
             if (testResult != null) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    testResult!!, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                    testResult!!, style = FlymeType.caption, color = c.ink2,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onDelete != null) {
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.insetBrush())
                             .clickable { onDelete() }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
                         Text(
-                            "删除", fontSize = 15.sp, lineHeight = 19.sp,
+                            "删除", style = FlymeType.label,
                             fontWeight = FontWeight.SemiBold, color = c.warn,
                         )
                     }
                 }
                 if (!initial.builtin) {
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.insetBrush())
                             .clickable(enabled = !testing) {
                                 if (modelId.isBlank()) {
                                     vm.toast("先选一个模型再测试")
@@ -1704,7 +2098,7 @@ private fun AiModelEditSheet(
                     ) {
                         Text(
                             if (testing) "测试中…" else "测试连接",
-                            fontSize = 15.sp, lineHeight = 19.sp,
+                            style = FlymeType.label,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                     }
@@ -1714,6 +2108,8 @@ private fun AiModelEditSheet(
                     when {
                         initial.builtin -> onSaved(draft(), null)
                         baseUrl.isBlank() -> vm.toast("先填接口地址")
+                        AiBaseUrl.errorOrNull(baseUrl) != null ->
+                            vm.toast(AiBaseUrl.errorOrNull(baseUrl)!!)
                         modelId.isBlank() -> {
                             if (fetchedModels.isNotEmpty()) showPicker = true
                             else vm.toast("还没选模型，填好 Key 会自动获取")
@@ -1748,25 +2144,23 @@ private fun SheetField(
 ) {
     val c = LocalFlyme.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 13.dp),
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            label, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink2,
+            label, style = FlymeType.body, color = c.ink2,
             modifier = Modifier.width(76.dp),
         )
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
                 Text(
-                    placeholder, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink3,
+                    placeholder, style = FlymeType.body, color = c.ink3,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
                 value = value, onValueChange = onChange,
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
-                ),
+                textStyle = FlymeType.body.copy(color = c.ink),
                 cursorBrush = SolidColor(c.ink),
                 singleLine = true,
                 visualTransformation = if (password) {
@@ -1792,23 +2186,17 @@ private fun SheetSwitchRow(
 ) {
     val c = LocalFlyme.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 11.dp),
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                title, fontSize = 15.sp, lineHeight = 20.sp,
+                title, style = FlymeType.body,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
             )
-            Text(body, fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2)
+            Text(body, style = FlymeType.micro, color = c.ink2)
         }
-        Switch(
-            checked = checked, onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = c.ink,
-                checkedThumbColor = if (c.dark) Color(0xFF111114) else Color.White,
-            ),
-        )
+        FlymeSwitch(checked = checked, onCheckedChange = onChange, desc = title)
     }
 }
 
@@ -1829,20 +2217,20 @@ private fun AiModelPickerSheet(
     }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.air) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 30.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
             Text(
-                "选择模型", fontSize = 21.sp, lineHeight = 27.sp,
+                "选择模型", style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 "共 ${models.size} 个可用模型，点一个就行",
-                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth().glass(999)
                     .padding(horizontal = 16.dp, vertical = 11.dp),
@@ -1853,25 +2241,23 @@ private fun AiModelPickerSheet(
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            "搜索模型", fontSize = 15.sp, lineHeight = 20.sp, color = c.ink3,
+                            "搜索模型", style = FlymeType.body, color = c.ink3,
                         )
                     }
                     BasicTextField(
                         value = query, onValueChange = { query = it },
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
-                        ),
+                        textStyle = FlymeType.body.copy(color = c.ink),
                         cursorBrush = SolidColor(c.ink),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             if (filtered.isEmpty()) {
                 Text(
                     "没有匹配的模型，换个关键词试试",
-                    fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                    style = FlymeType.label, color = c.ink2,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 18.dp),
                 )
             } else {
@@ -1881,11 +2267,11 @@ private fun AiModelPickerSheet(
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clickable { onPick(model) }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    model, fontSize = 15.sp, lineHeight = 20.sp,
+                                    model, style = FlymeType.body,
                                     fontWeight = if (model == selected) FontWeight.SemiBold
                                     else FontWeight.Normal,
                                     color = c.ink, modifier = Modifier.weight(1f),
@@ -1927,14 +2313,14 @@ private fun AiHistorySheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.air) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 34.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
             Row(
                 Modifier.padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "对话历史", fontSize = 21.sp, lineHeight = 27.sp,
+                    "对话历史", style = FlymeType.section,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                     modifier = Modifier.weight(1f),
                 )
@@ -1946,10 +2332,10 @@ private fun AiHistorySheet(
             Spacer(Modifier.height(6.dp))
             Text(
                 "只保存在这台手机里",
-                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             if (conversations.isEmpty()) {
                 EmptyState(
                     "还没有聊过", "回去和助手说第一句话吧。",
@@ -1962,12 +2348,12 @@ private fun AiHistorySheet(
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clickable { onOpen(conv.id) }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        conv.title, fontSize = 15.sp, lineHeight = 20.sp,
+                                        conv.title, style = FlymeType.body,
                                         fontWeight = FontWeight.SemiBold, color = c.ink,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
@@ -1976,7 +2362,7 @@ private fun AiHistorySheet(
                                             java.text.SimpleDateFormat(
                                                 "MM-dd HH:mm", java.util.Locale.CHINA,
                                             ).format(java.util.Date(conv.updatedAt)),
-                                        fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                                        style = FlymeType.micro, color = c.ink2,
                                     )
                                 }
                                 InsetIconButton(
@@ -2011,10 +2397,11 @@ private fun AiHistorySheet(
     renaming?.let { id ->
         AlertDialog(
             onDismissRequest = { renaming = null },
-            title = { Text("重命名对话") },
+            title = { Text("重命名对话", style = FlymeType.sheetTitle) },
             text = {
-                OutlinedTextField(
+                FlymeTextField(
                     value = renameText, onValueChange = { renameText = it },
+                    label = "对话名称",
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -2035,6 +2422,32 @@ private fun AiHistorySheet(
 
 // ---------------- 语音开关 / 双栏对话列表 / 长期记忆 ----------------
 
+/** 快捷指令胶囊（底部快捷行共用）：inset 面，active 为墨色填充。 */
+@Composable
+private fun AiQuickChip(
+    label: String,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = LocalFlyme.current
+    val tint = LocalGlobalTint.current
+    Box(
+        Modifier.height(38.dp)
+            .flymeClickable(label, enabled = enabled, selected = if (active) true else null, onClick = onClick)
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(if (active) c.selectedBrush(tint) else c.insetBrush())
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, style = FlymeType.caption,
+            fontWeight = FontWeight.Medium,
+            color = if (active) c.onInk else c.ink,
+        )
+    }
+}
+
 /** 语音开关：纯图标圆钮，选中墨色填充，读屏报开关状态（label 只作读屏标签）。 */
 @Composable
 private fun AiVoiceToggle(
@@ -2048,13 +2461,8 @@ private fun AiVoiceToggle(
     ) {
         Box(
             Modifier.size(42.dp)
-                .shadow(
-                    if (on) 10.dp else 3.dp, CircleShape,
-                    ambientColor = Color(0x1F111114), spotColor = Color(0x1F111114),
-                )
                 .clip(CircleShape)
-                .background(if (on) c.inkBrush() else c.glassBrush())
-                .border(0.5.dp, c.highlightBorderBrush(), CircleShape),
+                .background(if (on) c.inkBrush() else c.insetBrush()),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -2076,7 +2484,7 @@ private fun AiConversationPane(vm: AppViewModel) {
     Column(Modifier.fillMaxSize().padding(start = 16.dp, top = 10.dp, bottom = 92.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "对话", fontSize = 21.sp, lineHeight = 27.sp,
+                "对话", style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.weight(1f),
             )
@@ -2102,16 +2510,16 @@ private fun AiConversationPane(vm: AppViewModel) {
                                     "打开对话：${conv.title}",
                                     selected = active,
                                 ) { engine.openConversation(conv.id) }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
                             Text(
-                                conv.title, fontSize = 15.sp, lineHeight = 20.sp,
+                                conv.title, style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "${conv.messages.size} 条消息",
-                                fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                                style = FlymeType.micro, color = c.ink2,
                             )
                         }
                     }
@@ -2137,61 +2545,54 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.air) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 34.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 32.dp),
         ) {
             Text(
-                "长期记忆", fontSize = 21.sp, lineHeight = 27.sp,
+                "长期记忆", style = FlymeType.section,
                 fontWeight = FontWeight.SemiBold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 "助手会记住你的偏好，跨对话生效。只保存在这台手机里，可随时删除。",
-                fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "启用长期记忆", fontSize = 15.sp, lineHeight = 20.sp,
+                            "启用长期记忆", style = FlymeType.body,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Text(
                             "关掉后不再参考，也不再记新的",
-                            fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                            style = FlymeType.micro, color = c.ink2,
                         )
                     }
-                    Switch(
+                    FlymeSwitch(
                         checked = enabled,
                         onCheckedChange = {
                             enabled = it
                             engine.aiStore.memory.enabled = it
                         },
-                        modifier = Modifier.a11yLabel(
-                            "启用长期记忆", if (enabled) "已开启" else "已关闭",
-                        ),
-                        colors = SwitchDefaults.colors(
-                            checkedTrackColor = c.ink,
-                            checkedThumbColor = if (c.dark) Color(0xFF111114) else Color.White,
-                        ),
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                FlymeTextField(
                     value = draft, onValueChange = { draft = it },
-                    label = { Text("手动添加一条偏好") },
-                    placeholder = { Text("如：睡前喜欢听钢琴曲") },
+                    label = "手动添加一条偏好",
+                    placeholder = "如：睡前喜欢听钢琴曲",
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 InkPillButton("添加") {
                     if (draft.isNotBlank()) {
                         val added = engine.aiStore.memory.add(draft.trim(), "manual")
@@ -2200,7 +2601,7 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             if (entries.isEmpty()) {
                 EmptyState(
                     "还没有长期记忆",
@@ -2225,13 +2626,13 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        entry.text, fontSize = 15.sp, lineHeight = 20.sp,
+                                        entry.text, style = FlymeType.body,
                                         color = c.ink,
                                     )
                                     Text(
                                         entry.sourceLabel +
                                             if (entry.hits > 1) " · 提到 ${entry.hits} 次" else "",
-                                        fontSize = 12.sp, lineHeight = 15.sp, color = c.ink2,
+                                        style = FlymeType.micro, color = c.ink2,
                                     )
                                 }
                                 InsetIconButton(
@@ -2254,7 +2655,7 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2262,11 +2663,11 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 ) {
                     Text(
                         "共 ${entries.size} 条",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         Text(
-                            "重新提炼", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink,
+                            "重新提炼", style = FlymeType.label, color = c.ink,
                             modifier = Modifier.minTouchTarget()
                                 .flymeClickable("从收藏与历史重新提炼记忆") {
                                     val added = engine.refreshMemoryFromLibrary()
@@ -2278,7 +2679,7 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
                                 .padding(horizontal = 4.dp),
                         )
                         Text(
-                            "清空全部", fontSize = 14.sp, lineHeight = 18.sp, color = c.warn,
+                            "清空全部", style = FlymeType.label, color = c.warn,
                             modifier = Modifier.minTouchTarget()
                                 .flymeClickable("清空全部长期记忆") { confirmClear = true }
                                 .padding(horizontal = 4.dp),
@@ -2292,8 +2693,8 @@ private fun AiMemorySheet(vm: AppViewModel, onDismiss: () -> Unit) {
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空长期记忆") },
-            text = { Text("助手会忘掉记住的全部偏好，收藏和听歌记录不受影响。确定吗？") },
+            title = { Text("清空长期记忆", style = FlymeType.sheetTitle) },
+            text = { Text("助手会忘掉记住的全部偏好，收藏和听歌记录不受影响。确定吗？", style = FlymeType.body) },
             confirmButton = {
                 TextButton(onClick = {
                     engine.aiStore.memory.clear()

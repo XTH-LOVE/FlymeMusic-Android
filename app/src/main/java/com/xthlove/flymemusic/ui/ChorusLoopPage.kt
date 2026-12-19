@@ -152,13 +152,13 @@ fun ChorusLoopPage(vm: AppViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        current.name, fontSize = 18.sp, lineHeight = 23.sp,
+                        current.name, style = FlymeType.title,
                         fontWeight = FontWeight.Bold, color = c.ink,
                     )
                     Text(
                         "${current.artistText} · ${formatDuration(durationMs)} · " +
                             "进度 ${formatDuration(playerState.positionMs)}",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
@@ -176,7 +176,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                                     detected != null -> "识别到的副歌段"
                                     else -> "没识别出副歌段"
                                 },
-                                fontSize = 16.sp, lineHeight = 20.sp,
+                                style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -191,20 +191,20 @@ fun ChorusLoopPage(vm: AppViewModel) {
                                     else ->
                                         "歌词里没有整段重复，识别不了副歌。可以手动框选一段循环（下方起止）。"
                                 },
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                             )
                             if (detected != null && savedPref == null) {
                                 Spacer(Modifier.height(10.dp))
                                 detected.lines.take(8).forEach { line ->
                                     Text(
-                                        line, fontSize = 15.sp, lineHeight = 22.sp,
+                                        line, style = FlymeType.body,
                                         color = c.ink,
                                     )
                                 }
                                 if (detected.lines.size > 8) {
                                     Text(
                                         "……共 ${detected.lines.size} 句",
-                                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
+                                        style = FlymeType.caption, color = c.ink3,
                                     )
                                 }
                             }
@@ -233,7 +233,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                     FlymeCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
                             Text(
-                                "段落起止微调", fontSize = 16.sp, lineHeight = 20.sp,
+                                "段落起止微调", style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -241,7 +241,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                                 "当前段 ${formatDuration(startMs)} - ${formatDuration(endMs)}" +
                                     "（${(endMs - startMs) / 1000} 秒）" +
                                     if (loopingThis) "，调整立即生效" else "",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                             )
                             if (durationMs > 0) {
                                 Spacer(Modifier.height(8.dp))
@@ -292,7 +292,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                                 if (detected != null && savedPref != null) {
                                     Box(
                                         Modifier.height(48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
+                                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                             .background(c.inset)
                                             .flymeClickable("恢复识别结果，清除保存的微调") {
                                                 store.removeChorusPref(current.key)
@@ -309,7 +309,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            "恢复识别段", fontSize = 14.sp, lineHeight = 18.sp,
+                                            "恢复识别段", style = FlymeType.body,
                                             fontWeight = FontWeight.SemiBold, color = c.ink,
                                         )
                                     }
@@ -323,7 +323,7 @@ fun ChorusLoopPage(vm: AppViewModel) {
                         Text(
                             "注意：播放页的 A-B 循环也开着（${formatDuration(playerState.abA)} - " +
                                 "${formatDuration(playerState.abB)}），两个循环会互相抢跳转，建议只开一个。",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                            style = FlymeType.caption, color = c.warn,
                         )
                     }
                 }
@@ -344,14 +344,14 @@ private fun ChorusStepButton(text: String, onClick: () -> Unit) {
     val c = LocalFlyme.current
     Box(
         Modifier.height(40.dp)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(c.inset)
             .flymeClickable(text, onClick = onClick)
             .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 13.sp, lineHeight = 17.sp,
+            text, style = FlymeType.caption,
             fontWeight = FontWeight.SemiBold, color = c.ink,
         )
     }

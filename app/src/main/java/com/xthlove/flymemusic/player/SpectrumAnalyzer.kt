@@ -43,13 +43,41 @@ object SpectrumBus {
     private val _frame = MutableStateFlow(SpectrumFrame())
     val frame: StateFlow<SpectrumFrame> = _frame
 
+    /**
+     * 频谱消费者计数（封面律动/心电图页/派对闪光灯）：没人看时
+     * 处理器不做 FFT、不拷贝 PCM，后台播放零频谱开销。旧版只要
+     * 开关开着就全程 FFT，哪怕在后台锁屏。消费者在可见/启用时
+     * acquire、离开/停用时 release（引用计数，多消费者共存）。
+     */
+    @Volatile var consumers: Int = 0
+        private set
+    /** 后台也需要的消费者（派对闪光灯）：锁屏也要鼓点。 */
+    @Volatile var backgroundConsumers: Int = 0
+        private set
+
+    @Synchronized fun acquire(background: Boolean = false) {
+        consumers++
+        if (background) backgroundConsumers++
+    }
+    @Synchronized fun release(background: Boolean = false) {
+        consumers = (consumers - 1).coerceAtLeast(0)
+        if (background) {
+            backgroundConsumers = (backgroundConsumers - 1).coerceAtLeast(0)
+        }
+    }
+
+    /** 现在是否值得做 FFT：有人看且在前台，或后台消费者在用。 */
+    fun wanted(): Boolean =
+        backgroundConsumers > 0 ||
+            (consumers > 0 && PlaybackService.uiForeground)
+
     internal fun publish(frame: SpectrumFrame) {
         _frame.value = frame
     }
 }
 
 /**
- * 频谱/节拍分析处理器：PCM 原样透传，只旁路采样（与响度测量
+ * 频谱/节拍分析处理器：PCM 原样拷贝交出，只旁路采样（与响度测量
  * 同一模式，见 PlaybackService.LoudnessMeasureProcessor）。
  * 不用 Android Visualizer，因此不需要 RECORD_AUDIO 权限
  * （Manifest 里的录音权限是语音输入用的，与本功能无关）。
@@ -63,15 +91,15 @@ object SpectrumBus {
  *   （慢速 EMA）突增且超过绝对门限、距上次鼓点 ≥220ms 时触发，
  *   强度按突增倍数归一。安静段落/纯人声不会乱跳。
  *
- * 开关关闭（[PlaybackService.spectrumEnabled]=false）时 isActive=false，
- * DefaultAudioSink 整链跳过本处理器，音频链零开销、零拷贝。
- * 注意 Media3 的处理器 active 集合在 configure/flush 时确定：
- * 播放中途切换开关可能要到下一次 seek/切歌（flush）才真正
- * 进出音频链，UI 侧另有即时门控，视觉上立即停/启。
+ * 门控两层：开关关（[PlaybackService.spectrumEnabled]=false）时
+ * isActive=false 整链跳过；开关开但无人看（SpectrumBus.consumers=0，
+ * 如后台锁屏/不在播放页）时 queueInput 不做 FFT、只拷贝交出，
+ * 消费者回来下一块 PCM 立即恢复（不依赖 flush 重建链）。
  */
 class SpectrumAnalyzerProcessor : AudioProcessor {
     private var inputFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    private var scratch: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
     // ---- 分析状态（仅音频线程访问；reset 从主线程调用，竞态只丢一帧） ----
@@ -106,15 +134,15 @@ class SpectrumAnalyzerProcessor : AudioProcessor {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-        analyze(inputBuffer.duplicate())
-        // 原样透传：拷到输出缓冲并消费输入（与响度处理器一致）
-        if (outputBuffer.capacity() < inputBuffer.remaining()) {
-            outputBuffer = ByteBuffer.allocateDirect(inputBuffer.remaining())
-                .order(ByteOrder.nativeOrder())
+        // 无人看频谱（后台/不在播放页）：不 FFT
+        if (SpectrumBus.wanted()) {
+            analyze(inputBuffer.duplicate())
+        } else {
+            filled = 0 // 丢弃半帧，回来时不拼旧样本
         }
-        outputBuffer.clear()
-        outputBuffer.put(inputBuffer)
-        outputBuffer.flip()
+        // 恒拷自有 scratch：零拷贝透传会让 Media3 跳过下游限幅器
+        scratch = copyInputToScratch(inputBuffer, scratch)
+        outputBuffer = scratch
     }
 
     private fun analyze(buffer: ByteBuffer) {

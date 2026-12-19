@@ -14,8 +14,19 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +35,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -31,6 +43,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -41,7 +55,19 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xthlove.flymemusic.data.Track
+import com.xthlove.flymemusic.data.TrackIdentity
 import com.xthlove.flymemusic.data.formatDuration
+import com.xthlove.flymemusic.data.guestMode
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/**
+ * 全局歌曲行宿主（AppRoot 提供）：TrackRow 默认从这里取播放器当前曲
+ * 做高亮、长按打开统一歌曲菜单（TrackQuickSheet：下一首/加入队列/
+ * 下载/收藏/加入歌单…）。菜单状态挂在 AppRoot，行滚出屏幕被回收
+ * 时弹层不跟着消失。未提供时（预览/独立组合）行退回纯展示+点按。
+ */
+val LocalAppViewModel = staticCompositionLocalOf<AppViewModel?> { null }
+val LocalTrackMenu = staticCompositionLocalOf<((Track) -> Unit)?> { null }
 
 
 // ---------------- 细线图标系统（自绘矢量，统一语言） ----------------
@@ -51,7 +77,7 @@ import com.xthlove.flymemusic.data.formatDuration
 
 enum class FineGlyph {
     Play, Pause, Next, Prev, Repeat, RepeatOne, Shuffle, Sequence, Queue,
-    Heart, HeartFill, More, MoreVert, ChevronDown, ChevronUp, ChevronLeft,
+    Heart, HeartFill, More, MoreVert, ChevronDown, ChevronUp, ChevronLeft, ChevronRight,
     Search, Eq, Comment, Sparkle, Translate, Abc, Close, Check, Download,
     Clock, Library, Chart, Person, Explore, Plus, Refresh, Mic, Sliders,
     Moon, Gauge, Album, Lyrics,
@@ -70,6 +96,7 @@ fun fineGlyphOf(icon: ImageVector): FineGlyph? = when (icon.name) {
     "Outlined.KeyboardArrowDown", "Outlined.ExpandMore" -> FineGlyph.ChevronDown
     "Outlined.ExpandLess", "Outlined.KeyboardArrowUp" -> FineGlyph.ChevronUp
     "Outlined.ArrowBack", "Outlined.KeyboardArrowLeft" -> FineGlyph.ChevronLeft
+    "Outlined.ChevronRight", "Outlined.KeyboardArrowRight" -> FineGlyph.ChevronRight
     "Outlined.Search", "Filled.Search" -> FineGlyph.Search
     "Outlined.GraphicEq", "Outlined.Equalizer" -> FineGlyph.Eq
     "Outlined.Comment", "Outlined.ModeComment" -> FineGlyph.Comment
@@ -214,6 +241,7 @@ fun FineIcon(glyph: FineGlyph, tint: Color, modifier: Modifier = Modifier) {
             FineGlyph.ChevronDown -> poly(listOf(6f to 9.2f, 12f to 15.2f, 18f to 9.2f))
             FineGlyph.ChevronUp -> poly(listOf(6f to 14.8f, 12f to 8.8f, 18f to 14.8f))
             FineGlyph.ChevronLeft -> poly(listOf(14.8f to 5.5f, 8.8f to 12f, 14.8f to 18.5f))
+            FineGlyph.ChevronRight -> poly(listOf(9.2f to 5.5f, 15.2f to 12f, 9.2f to 18.5f))
             FineGlyph.Search -> { circle(10.6f, 10.6f, 6.1f); line(15.2f, 15.2f, 20f, 20f) }
             FineGlyph.Eq -> {
                 line(6.5f, 9.5f, 6.5f, 14.5f); line(12f, 5.8f, 12f, 18.2f); line(17.5f, 8.2f, 17.5f, 15.8f)
@@ -368,7 +396,7 @@ fun FineGlassButton(
     activeTint: Color = tint,
     wash: Color? = null,
     haptic: Boolean = true,
-    pressScale: Float = 0.92f,
+    pressScale: Float = 0.96f,
     onClick: () -> Unit,
 ) {
     val c = LocalFlyme.current
@@ -379,32 +407,56 @@ fun FineGlassButton(
         ),
         contentAlignment = Alignment.Center,
     ) {
-        val face = when {
+        // 平面主题退纯色：面/描边纯色、无顶部反光、无阴影，
+        // 不再叠四层渐变（面渐变+边渐变+反光+影）冒充玻璃
+        val face: Brush = when {
+            c.flat && active && wash != null -> SolidColor(wash.copy(alpha = 0.24f))
+            c.flat -> SolidColor(c.inset)
             active && wash != null -> Brush.verticalGradient(
-                listOf(wash.copy(alpha = 0.30f), wash.copy(alpha = 0.18f))
+                listOf(wash.copy(alpha = 0.28f), wash.copy(alpha = 0.18f))
             )
             c.dark -> Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.07f))
+                listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.07f))
             )
             else -> Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.58f), Color.White.copy(alpha = 0.34f))
+                // 玻璃面：半透明让取色底透上，顶部受光更亮（旧 0.42→0.30
+                // 在近白底上几乎隐形，真机反馈玻璃没了）
+                listOf(Color.White.copy(alpha = 0.58f), Color.White.copy(alpha = 0.40f))
             )
         }
         Box(
             Modifier.size(visualSize.dp)
-                .shadow(10.dp, CircleShape, ambientColor = Color(0x12111114), spotColor = Color(0x12111114))
-                .shadow(2.dp, CircleShape, ambientColor = Color(0x0D111114), spotColor = Color(0x0D111114))
+                .shadow(if (c.flat) 0.dp else 4.dp, CircleShape, ambientColor = Color(0x0D111114), spotColor = Color(0x0D111114))
                 .clip(CircleShape)
                 .background(face)
                 .border(
                     0.75.dp,
-                    if (active && wash != null) wash.copy(alpha = 0.35f)
-                    else Color.White.copy(alpha = if (c.dark) 0.20f else 0.65f),
+                    // 高光边缘渐变：顶亮底沉，玻璃厚度感靠这一圈；
+                    // 平面主题纯色发丝边
+                    if (c.flat) SolidColor(c.hairline) else Brush.verticalGradient(
+                        if (active && wash != null) listOf(
+                            wash.copy(alpha = 0.45f), wash.copy(alpha = 0.20f),
+                        ) else listOf(
+                            Color.White.copy(alpha = if (c.dark) 0.30f else 0.80f),
+                            Color.White.copy(alpha = if (c.dark) 0.08f else 0.25f),
+                        )
+                    ),
                     CircleShape,
                 )
                 .clearAndSetSemantics { },
             contentAlignment = Alignment.Center,
         ) {
+            // 顶部玻璃反光：上半一层渐隐白光，不盖图标（图标在其上绘制）；
+            // 平面主题不画这一层
+            if (!c.flat) Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (c.dark) 0.10f else 0.30f),
+                        0.45f to Color.White.copy(alpha = 0f),
+                        1f to Color.White.copy(alpha = 0f),
+                    )
+                )
+            )
             FineIcon(
                 glyph, if (active) activeTint else tint,
                 Modifier.size(iconSize.dp),
@@ -418,7 +470,7 @@ fun FineGlassButton(
 @Composable
 fun FlymeCard(
     modifier: Modifier = Modifier,
-    radius: Int = 26,
+    radius: Int = FlymeTokens.radiusCard.value.toInt(),
     onClick: (() -> Unit)? = null,
     clickLabel: String? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -427,15 +479,28 @@ fun FlymeCard(
     // 点击修饰符排在阴影/背景之前，按压缩放才能带着整张卡一起缩
     var m = modifier
     if (onClick != null) {
+        // 无 clickLabel 时也给角色与动作名，不留裸 clickable 给读屏猜
         m = if (clickLabel != null) m.flymeClickable(clickLabel, pressScale = 0.985f, mergeDescendants = false, onClick = onClick)
-        else m.clickable { onClick() }
+        else m.flymeClickable("打开", pressScale = 0.985f, mergeDescendants = false, onClick = onClick)
+    }
+    val shape = RoundedCornerShape(radius.dp)
+    // 玻璃卡面：半透明渐变（顶受光更亮、底略沉）+ 高光边缘，
+    // 底下空气色晕淡淡透上；alpha 0.92→0.88 保文字对比（同 glassBrush
+    // 口径，任何底色下墨字/浅字都清晰）。平面主题保持纯色面不套玻璃。
+    val face: Brush = if (c.flat) {
+        SolidColor(c.surface)
+    } else {
+        val top = androidx.compose.ui.graphics.lerp(
+            c.surface.copy(alpha = 1f), Color.White, if (c.dark) 0.06f else 0.04f,
+        ).copy(alpha = 0.92f)
+        Brush.verticalGradient(listOf(top, c.surface.copy(alpha = 0.88f)))
     }
     m = m
-        .shadow(14.dp, RoundedCornerShape(radius.dp), ambientColor = Color(0x0D111114), spotColor = Color(0x0D111114))
-        .shadow(3.dp, RoundedCornerShape(radius.dp), ambientColor = Color(0x0A111114), spotColor = Color(0x0A111114))
-        .clip(RoundedCornerShape(radius.dp))
-        .background(c.surface)
-        .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(radius.dp))
+        .shadow(if (c.flat) 0.dp else FlymeTokens.shadowAmbient, shape, ambientColor = Color(0x0D111114), spotColor = Color(0x0D111114))
+        .shadow(if (c.flat) 0.dp else FlymeTokens.shadowContact, shape, ambientColor = Color(0x0A111114), spotColor = Color(0x0A111114))
+        .clip(shape)
+        .background(face)
+        .border(FlymeTokens.borderHairline, c.highlightBorderBrush(), shape)
     Column(m, content = content)
 }
 
@@ -447,12 +512,18 @@ fun FlymeCard(
 fun Modifier.glass(radius: Int = 999): Modifier {
     val c = LocalFlyme.current
     val shape = RoundedCornerShape(radius.dp)
+    if (c.flat) {
+        // 平面主题：纯色面 + 纯色发丝边，无双层影
+        return this.clip(shape).background(c.glass)
+            .border(FlymeTokens.borderHairline, c.hairline, shape)
+    }
     return this
-        .shadow(14.dp, shape, ambientColor = Color(0x0F111114), spotColor = Color(0x0F111114))
-        .shadow(3.dp, shape, ambientColor = Color(0x0C111114), spotColor = Color(0x0C111114))
+        // 双层影：大范围环境影把玻璃从底上浮起来 + 接触影定形
+        .shadow(12.dp, shape, ambientColor = Color(0x0F111114), spotColor = Color(0x0F111114))
+        .shadow(FlymeTokens.shadowContact, shape, ambientColor = Color(0x0A111114), spotColor = Color(0x0A111114))
         .clip(shape)
         .background(c.glassBrush())
-        .border(0.75.dp, c.highlightBorderBrush(), shape)
+        .border(FlymeTokens.borderGlass, c.highlightBorderBrush(), shape)
 }
 
 /**
@@ -477,8 +548,7 @@ fun GlassCircleButton(
             Modifier.size(44.dp)
                 .then(
                     if (active) Modifier
-                        .shadow(12.dp, CircleShape, ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-                        .shadow(3.dp, CircleShape, ambientColor = Color(0x1F111114), spotColor = Color(0x1F111114))
+                        .shadow(if (c.flat) 0.dp else 5.dp, CircleShape, ambientColor = Color(0x1A111114), spotColor = Color(0x1A111114))
                         .clip(CircleShape)
                         .background(c.selectedBrush(tint))
                         .border(0.75.dp, c.highlightBorderBrush(), CircleShape)
@@ -506,19 +576,20 @@ fun InsetIconButton(
     iconSize: Int = 18,
     active: Boolean = false,
     tint: Color? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = LocalFlyme.current
     val globalTint = LocalGlobalTint.current
     Box(
         Modifier.size(touchSize.dp)
-            .flymeClickable(desc, selected = if (active) true else null, onClick = onClick),
+            .flymeClickable(desc, selected = if (active) true else null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier.size(visualSize.dp)
                 .shadow(
-                    if (active) 8.dp else 2.dp, CircleShape,
+                    if (c.flat) 0.dp else if (active) 4.dp else 1.dp, CircleShape,
                     ambientColor = Color(0x14111114), spotColor = Color(0x14111114),
                 )
                 .clip(CircleShape)
@@ -543,16 +614,22 @@ fun InkCircleButton(
 ) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
+    // 触摸目标至少 48dp，视觉圆钮保持 size 不变
     Box(
-        Modifier.size(size.dp).flymeClickable(desc, onClick = onClick)
-            .shadow(14.dp, CircleShape, ambientColor = Color(0x33111114), spotColor = Color(0x33111114))
-            .shadow(3.dp, CircleShape, ambientColor = Color(0x1F111114), spotColor = Color(0x1F111114))
-            .clip(CircleShape)
-            .background(c.selectedBrush(tint))
-            .border(0.75.dp, c.highlightBorderBrush(), CircleShape),
+        Modifier.size(maxOf(size, 48).dp).flymeClickable(desc, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        FineOrMaterialIcon(icon, c.onInk, iconSize)
+        Box(
+            Modifier.size(size.dp)
+                .shadow(if (c.flat) 0.dp else 6.dp, CircleShape, ambientColor = Color(0x1F111114), spotColor = Color(0x1F111114))
+                .clip(CircleShape)
+                .background(c.selectedBrush(tint))
+                .border(0.75.dp, c.highlightBorderBrush(), CircleShape)
+                .clearAndSetSemantics { },
+            contentAlignment = Alignment.Center,
+        ) {
+            FineOrMaterialIcon(icon, c.onInk, iconSize)
+        }
     }
 }
 
@@ -560,39 +637,51 @@ fun InkCircleButton(
 fun SectionTitle(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
     val c = LocalFlyme.current
     Row(
-        Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 12.dp),
+        // 区块节奏收紧：上距/下距各收一档，标题贴内容组
+        Modifier.fillMaxWidth().padding(
+            top = FlymeTokens.sectionGap - 6.dp,
+            bottom = FlymeTokens.cardGap - 2.dp,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
-            modifier = Modifier.weight(1f))
+        // 字重走主题字阶（点阵/奶油的 Light 标题不被 SemiBold 覆盖）
+        Text(title, style = FlymeType.section, color = c.ink,
+            modifier = Modifier.weight(1f).a11yHeading())
         if (action != null && onAction != null) {
             // 入口文字保留，但收进 inset 小胶囊，不再是裸文字点按
             Box(
                 Modifier.minTouchTarget()
-                    .flymeClickable("$title：$action", onClick = onAction),
+                    .flymeClickable(
+                        "$title：$action", pressScale = 0.97f, onClick = onAction,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(c.insetBrush())
-                        .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                Row(
+                    // 平面 inset + 发丝线，不用渐变面/高光边（去塑料）
+                    Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                        .background(c.inset)
+                        .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusChip))
+                        .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(action, fontSize = 13.sp, lineHeight = 17.sp,
-                        fontWeight = FontWeight.SemiBold, color = c.ink2)
+                    // 旧调用 action 里可能带「›」字，统一剥掉换细线图标
+                    Text(action.removeSuffix("›").trimEnd(),
+                        style = FlymeType.caption,
+                        fontWeight = FontWeight.Medium, color = c.ink2)
+                    FlymeChevron(size = 14, color = c.ink3)
                 }
             }
         }
     }
 }
 
-/** 44dp 分段胶囊：玻璃轨道 + 选中 lens（墨色渐变，全局取色时带封面色气）；读屏报选中态。 */
+/** 48dp 分段胶囊：玻璃轨道 + 选中 lens（墨色渐变，全局取色时带封面色气）；读屏报选中态。 */
 @Composable
 fun SegmentedControl(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
     Row(
-        Modifier.fillMaxWidth().height(44.dp).glass(999).padding(3.dp),
+        Modifier.fillMaxWidth().height(48.dp).glass(999).padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEachIndexed { i, label ->
@@ -602,16 +691,16 @@ fun SegmentedControl(options: List<String>, selected: Int, onSelect: (Int) -> Un
                     .flymeClickable(label, role = Role.Tab, selected = active) { onSelect(i) }
                     .then(
                         if (active) Modifier
-                            .shadow(6.dp, RoundedCornerShape(999.dp),
-                                ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-                            .clip(RoundedCornerShape(999.dp))
+                            .shadow(if (c.flat) 0.dp else 2.dp, RoundedCornerShape(FlymeTokens.radiusChip),
+                                ambientColor = Color(0x14111114), spotColor = Color(0x14111114))
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(c.selectedBrush(tint))
-                            .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                        else Modifier.clip(RoundedCornerShape(999.dp)),
+                            .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(FlymeTokens.radiusChip))
+                        else Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, fontSize = 15.sp, lineHeight = 19.sp,
+                Text(label, style = FlymeType.body,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) c.onInk else c.ink2)
             }
@@ -619,7 +708,7 @@ fun SegmentedControl(options: List<String>, selected: Int, onSelect: (Int) -> Un
     }
 }
 
-/** 38dp 筛选 chips：选中渐变填充（全局取色时带封面色气）+轻阴影，未选近白玻璃+高光发丝边。 */
+/** 筛选 chips（视觉 38dp / 触摸 48dp）：选中渐变填充（全局取色时带封面色气）+轻阴影，未选近白玻璃+高光发丝边。 */
 @Composable
 fun FilterChips(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val c = LocalFlyme.current
@@ -630,22 +719,29 @@ fun FilterChips(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     ) {
         options.forEachIndexed { i, label ->
             val active = i == selected
+            // 触摸目标 48dp，视觉胶囊保持 38dp
             Box(
-                Modifier.height(38.dp)
-                    .flymeClickable(label, role = Role.Tab, selected = active) { onSelect(i) }
-                    .shadow(
-                        if (active) 8.dp else 3.dp, RoundedCornerShape(999.dp),
-                        ambientColor = Color(0x1A111114), spotColor = Color(0x1A111114),
-                    )
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (active) c.selectedBrush(tint) else c.glassBrush())
-                    .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 16.dp),
+                Modifier.height(48.dp)
+                    .flymeClickable(label, role = Role.Tab, selected = active) { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, fontSize = 14.sp, lineHeight = 18.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) c.onInk else c.ink2)
+                Box(
+                    Modifier.height(38.dp)
+                        .shadow(
+                            if (c.flat) 0.dp else if (active) 3.dp else 1.dp, RoundedCornerShape(FlymeTokens.radiusChip),
+                            ambientColor = Color(0x1A111114), spotColor = Color(0x1A111114),
+                        )
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                        .background(if (active) c.selectedBrush(tint) else c.glassBrush())
+                        .border(0.5.dp, c.highlightBorderBrush(), RoundedCornerShape(FlymeTokens.radiusChip))
+                        .padding(horizontal = 16.dp)
+                        .clearAndSetSemantics { },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = FlymeType.body,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) c.onInk else c.ink2)
+                }
             }
         }
     }
@@ -666,7 +762,7 @@ private val coverHues = listOf(
  * 装饰性图片（行内已有歌名文字），读屏跳过。
  */
 @Composable
-fun CoverImage(url: String, name: String, size: Int, radius: Int = 12) {
+fun CoverImage(url: String, name: String, size: Int, radius: Int = 12, fillWidth: Boolean = false) {
     val colors = coverHues[(name.hashCode() and 0x7fffffff) % coverHues.size]
     val context = LocalContext.current
     val bucket = when {
@@ -684,72 +780,220 @@ fun CoverImage(url: String, name: String, size: Int, radius: Int = 12) {
             .build()
     }
     Box(
-        Modifier.size(size.dp).clip(RoundedCornerShape(radius.dp))
+        (if (fillWidth) Modifier.fillMaxWidth().aspectRatio(1f) else Modifier.size(size.dp))
+            .clip(RoundedCornerShape(radius.dp))
             .background(Brush.linearGradient(colors))
             .clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
     ) {
+        // 首字/音符占位常驻图片下层：无封面、加载中、加载失败（断网/
+        // 链接失效时 AsyncImage 不绘制）都回落到占位，不留空色块；
+        // 封面加载成功后不透明图片盖住占位，视觉不变。
+        Text(name.trim().take(1).ifBlank { "♪" }, color = Color.White.copy(alpha = 0.92f),
+            fontSize = (size * 0.42f).sp, lineHeight = (size * 0.55f).sp, fontWeight = FontWeight.SemiBold)
         if (request != null) {
             AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Text(name.take(1).ifBlank { "♪" }, color = Color.White.copy(alpha = 0.92f),
-                fontSize = (size * 0.42f).sp, lineHeight = (size * 0.55f).sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
+/**
+ * 当前播放律动小柱：三根错相位正弦伸缩的圆角柱；暂停时静止在低位，
+ * 不伪造播放中。纯装饰，读屏由行标签的「正在播放/已暂停」承担。
+ */
+@Composable
+fun PlayingBars(color: Color, playing: Boolean, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "playingBars")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "playingBarsPhase",
+    )
+    Row(
+        modifier.height(16.dp).clearAndSetSemantics { },
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        for (i in 0 until 3) {
+            val frac = if (playing) {
+                0.5f + 0.5f * kotlin.math.sin(phase + i * 2.1f)
+            } else {
+                0.22f
+            }
+            Box(
+                Modifier.width(3.dp).height((5f + 10f * frac).dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(color),
+            )
+        }
+    }
+}
+
+/**
+ * 歌曲行（全站统一）：点按播放、长按浮起预览卡（09：封面/
+ * 歌名/歌手 + 试听，原歌曲菜单收进卡内「···」一 tap 直达，
+ * 与旧长按菜单融合不抢占）；左滑露收藏/下一首/下载（20）；
+ * 点收藏小封面飞入曲库 Tab（10，取消收藏不飞）。
+ * [isCurrent] 为 null 时默认取播放器当前曲 key 比对高亮（标题点缀色
+ * + 律动小柱），搜索/歌单/收藏等调用点无需逐个传参；显式传值时
+ * 以调用方为准（如配图页的「已选中」）。长按菜单优先用调用方的
+ * [onMore]（页面专属弹层），没有则走 AppRoot 的统一 TrackQuickSheet
+ * （下一首/加入队列/下载/收藏/加入歌单）；[longPressEnabled]=false
+ * 时不注册长按（如歌单管理多选态）。
+ */
 @Composable
 fun TrackRow(
     track: Track,
     coverUrl: String,
     isFavorite: Boolean,
-    isCurrent: Boolean = false,
+    isCurrent: Boolean? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onMore: (() -> Unit)? = null,
+    longPressEnabled: Boolean = true,
 ) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
     val haptics = rememberFlymeHaptics()
+    val vm = LocalAppViewModel.current
+    val openTrackMenu = LocalTrackMenu.current
+    // 当前曲/播放态走切片流（distinctUntilChanged）：位置节拍不拖行重组；
+    // 无宿主时订阅空流占位，保持组合调用顺序稳定。
+    val noTrack = remember { MutableStateFlow<Track?>(null) }
+    val noPlaying = remember { MutableStateFlow(false) }
+    val playerCurrent by (vm?.player?.currentTrackFlow ?: noTrack).collectAsState()
+    val playerPlaying by (vm?.player?.isPlayingFlow ?: noPlaying).collectAsState()
+    val current = isCurrent ?: (playerCurrent?.let {
+        TrackIdentity.sameSong(it, track)
+    } == true)
+    val playingNow = current && playerPlaying
+    val context = LocalContext.current
+    var showPreview by remember(track.key) { mutableStateOf(false) }
+    var favCenter by remember { mutableStateOf<Offset?>(null) }
+    // 原长按菜单入口：预览卡内「···」直达，行为与旧长按一致
+    val openMenu: (() -> Unit)? = when {
+        onMore != null -> onMore
+        openTrackMenu != null -> ({ openTrackMenu(track) })
+        else -> null
+    }
+    val longPress: (() -> Unit)? = if (!longPressEnabled) {
+        null
+    } else {
+        ({ haptics.longPress(); showPreview = true })
+    }
+    // 收藏飞入触发：仅「加收藏」时飞，取消收藏不飞；访客模式
+    // 收藏只读（toggle 不生效）也不飞，免得假动作
+    fun toggleFavoriteWithFly() {
+        if (!isFavorite && vm?.store?.guestMode != true) {
+            favCenter?.let { FavoriteFlyBus.launch(coverUrl, track.name, it) }
+        }
+        onToggleFavorite()
+    }
+    SwipeTrackRow(
+        enabled = vm != null,
+        trackName = track.name,
+        isFavorite = isFavorite,
+        onToggleFavorite = { toggleFavoriteWithFly() },
+        onPlayNext = {
+            vm?.let {
+                val hadCurrent = it.player.state.value.current != null
+                it.player.playNext(track)
+                it.toast(
+                    if (hadCurrent) "将在下一首播放《${track.name}》"
+                    else "正在播放《${track.name}》",
+                )
+            }
+        },
+        onDownload = {
+            vm?.let { it.toast(enqueueDownloads(it, context, listOf(track))) }
+        },
+    ) { consumeClickIfOpen ->
     Row(
         Modifier.fillMaxWidth()
             .flymeClickable(
-                "播放《${track.name}》，${track.artistText}" +
-                    if (isCurrent) "，正在播放" else "",
-                pressScale = 0.985f,
+                "播放《${track.name}》，${track.artistText}" + when {
+                    playingNow -> "，正在播放"
+                    current -> "，当前歌曲，已暂停"
+                    else -> ""
+                },
+                pressScale = 0.99f,
                 mergeDescendants = false,
-                onClick = onClick,
+                onLongClick = longPress,
+                onLongClickLabel = "预览《${track.name}》",
+                // 行左滑开着时点行身先收回，不误播
+                onClick = { if (!consumeClickIfOpen()) onClick() },
             )
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(coverUrl, track.name, 48, 10)
-        Spacer(Modifier.width(12.dp))
+        CoverImage(coverUrl, track.name, 48, FlymeTokens.radiusCover.value.toInt())
+        Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.name, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
-                color = if (isCurrent) c.accentColor(tint) else c.ink,
+            // 行标题 14/19：与 section/cardTitle 拉开层级，不再与正文
+            // 同号靠字重硬撑（不用 label 档，点阵/奶油主题 label 是等宽体）
+            Text(track.name,
+                style = FlymeType.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (current) c.accentColor(tint) else c.ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(1.dp))
             Text(
                 if (track.album.isNotBlank()) "${track.artistText} · ${track.album}" else track.artistText,
-                fontSize = 12.sp, lineHeight = 17.sp, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = FlymeType.micro, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        // 收藏/更多：36dp inset 圆钮视觉、48dp 触摸；收藏选中墨色填充
-        InsetIconButton(
-            icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            desc = if (isFavorite) "取消收藏《${track.name}》" else "收藏《${track.name}》",
-            active = isFavorite,
-            iconSize = 18,
-        ) { haptics.success(); onToggleFavorite() }
+        if (current) {
+            PlayingBars(c.accentColor(tint), playing = playingNow)
+            Spacer(Modifier.width(2.dp))
+        }
+        // 收藏/更多：34dp inset 圆钮视觉、48dp 触摸；收藏选中墨色填充。
+        // 外层 Box 记录收藏钮 root 中心，作收藏飞入的起飞点
+        Box(
+            Modifier.onGloballyPositioned {
+                favCenter = it.positionInRoot() + Offset(
+                    it.size.width / 2f, it.size.height / 2f,
+                )
+            },
+        ) {
+            InsetIconButton(
+                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                desc = if (isFavorite) "取消收藏《${track.name}》" else "收藏《${track.name}》",
+                active = isFavorite,
+                visualSize = 34,
+                iconSize = 17,
+            ) { haptics.success(); toggleFavoriteWithFly() }
+        }
         if (onMore != null) {
             InsetIconButton(
                 icon = Icons.Outlined.MoreHoriz,
                 desc = "《${track.name}》的更多操作",
-                iconSize = 20,
+                visualSize = 34,
+                iconSize = 19,
                 onClick = onMore,
             )
         }
+    }
+    }
+    if (showPreview) {
+        TrackPreviewDialog(
+            track = track,
+            coverUrl = coverUrl,
+            isFavorite = isFavorite,
+            isCurrent = current,
+            playingNow = playingNow,
+            onDismiss = { showPreview = false },
+            onPlay = {
+                showPreview = false
+                // 当前曲走 toggle（暂停/继续），其余走调用方点播
+                // （列表队列上下文，点哪播哪口径不变）
+                if (current && vm != null) vm.player.togglePlay() else onClick()
+            },
+            onToggleFavorite = { toggleFavoriteWithFly() },
+            onMore = openMenu,
+        )
     }
 }
 
@@ -764,38 +1008,48 @@ fun LazyListScope.trackRows(
     isFavorite: (Track) -> Boolean,
     currentKey: String? = null,
     keyPrefix: String = "track",
-    onPlay: (Int) -> Unit,
+    // 回调带被点的 Track 本体：调用方绝不许只拿下标回列表里捞歌
+    // （列表在点击前被刷新/去重/分页替换时下标指向的已是另一首）
+    onPlay: (Int, Track) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onMore: ((Track) -> Unit)? = null,
 ) {
     itemsIndexed(
         tracks,
-        // 同一首歌可重复出现在歌单里，key 带下标防重复 key 崩溃
-        key = { index, track -> "$keyPrefix:$index:${track.key}" },
+        // key = 歌曲 key + 序号：同一首歌可重复出现在歌单里，
+        // 带序号防重复 key 崩溃与行状态串位；列表增删/重排时
+        // animateItem 让行平滑位移而不是整表闪跳。
+        key = { index, track ->
+            "$keyPrefix:${TrackIdentity.identityKey(track)}:$index"
+        },
         contentType = { _, _ -> "track" },
     ) { index, track ->
         val c = LocalFlyme.current
         val shape = RoundedCornerShape(
-            topStart = if (index == 0) 26.dp else 0.dp,
-            topEnd = if (index == 0) 26.dp else 0.dp,
-            bottomStart = if (index == tracks.lastIndex) 26.dp else 0.dp,
-            bottomEnd = if (index == tracks.lastIndex) 26.dp else 0.dp,
+            topStart = if (index == 0) FlymeTokens.radiusCard else 0.dp,
+            topEnd = if (index == 0) FlymeTokens.radiusCard else 0.dp,
+            bottomStart = if (index == tracks.lastIndex) FlymeTokens.radiusCard else 0.dp,
+            bottomEnd = if (index == tracks.lastIndex) FlymeTokens.radiusCard else 0.dp,
         )
         Column(
-            Modifier.fillMaxWidth().clip(shape).background(c.surface),
+            Modifier.animateItem().fillMaxWidth().clip(shape).background(c.surface),
         ) {
             TrackRow(
                 track = track,
                 coverUrl = coverOf(track),
                 isFavorite = isFavorite(track),
-                isCurrent = track.key == currentKey,
-                onClick = { onPlay(index) },
+                // currentKey 未传时传 null，行内默认取播放器当前曲高亮
+                isCurrent = currentKey?.let {
+                    it == TrackIdentity.identityKey(track) ||
+                        (it == track.key && TrackIdentity.hasValidId(track))
+                },
+                onClick = { onPlay(index, track) },
                 onToggleFavorite = { onToggleFavorite(track) },
                 onMore = onMore?.let { { it(track) } },
             )
             if (index < tracks.lastIndex) {
                 Box(
-                    Modifier.fillMaxWidth().padding(start = 80.dp, end = 16.dp)
+                    Modifier.fillMaxWidth().padding(start = 75.dp, end = 16.dp)
                         .height(0.5.dp).background(c.hairline),
                 )
             }
@@ -809,7 +1063,7 @@ fun EmptyCard(title: String, hint: String, action: String? = null, onAction: (()
     EmptyState(title = title, hint = hint, action = action, onAction = onAction)
 }
 
-/** 48dp 墨色主胶囊：渐变填充 + 高光描边 + 双层阴影，按压缩放。 */
+/** 48dp 墨色主胶囊：近纯色填充 + 发丝描边 + 轻接触影，按压缩放。 */
 @Composable
 fun InkPillButton(text: String, onClick: () -> Unit) {
     val c = LocalFlyme.current
@@ -817,17 +1071,15 @@ fun InkPillButton(text: String, onClick: () -> Unit) {
     Box(
         Modifier.height(48.dp)
             .flymeClickable(text, onClick = onClick)
-            .shadow(14.dp, RoundedCornerShape(999.dp),
-                ambientColor = Color(0x2E111114), spotColor = Color(0x2E111114))
-            .shadow(3.dp, RoundedCornerShape(999.dp),
-                ambientColor = Color(0x1F111114), spotColor = Color(0x1F111114))
-            .clip(RoundedCornerShape(999.dp))
+            .shadow(if (c.flat) 0.dp else 5.dp, RoundedCornerShape(FlymeTokens.radiusChip),
+                ambientColor = Color(0x1A111114), spotColor = Color(0x1A111114))
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(c.selectedBrush(tint))
-            .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(999.dp))
+            .border(0.75.dp, c.highlightBorderBrush(), RoundedCornerShape(FlymeTokens.radiusChip))
             .padding(horizontal = 30.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+        Text(text, style = FlymeType.body, fontWeight = FontWeight.SemiBold,
             color = c.onInk)
     }
 }
@@ -836,4 +1088,130 @@ fun InkPillButton(text: String, onClick: () -> Unit) {
 @Composable
 fun LoadingCard(text: String = "加载中…") {
     TrackSkeletonRows(rows = 4, label = text)
+}
+
+/** 统一右箭头：全站只用细线图标，不再用「›」文字凑。纯装饰，读屏跳过。 */
+@Composable
+fun FlymeChevron(size: Int = 18, color: Color = LocalFlyme.current.ink3) {
+    FineIcon(
+        FineGlyph.ChevronRight, color,
+        Modifier.size(size.dp).clearAndSetSemantics { },
+    )
+}
+
+/**
+ * 统一开关：全站一档配色——开启为点缀色轨道（全局取色时随封面）+ 白拇指，
+ * 关闭为 inset 轨道 + ink3 拇指 + 发丝描边。desc 给读屏报开关名与状态。
+ */
+@Composable
+fun FlymeSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    desc: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalFlyme.current
+    val tint = LocalGlobalTint.current
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = if (desc != null) {
+            modifier.a11ySwitch(desc, checked)
+        } else modifier.a11ySwitch("开关", checked),
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = c.accentColor(tint),
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = c.ink3,
+            uncheckedTrackColor = c.inset,
+            uncheckedBorderColor = c.hairline,
+        ),
+    )
+}
+
+/**
+ * 统一输入框：大圆角（radiusInner）+ inset 底 + 发丝边，聚焦时墨色边；
+ * 字阶走 FlymeType.body。label/placeholder 二选一或都给。
+ */
+@Composable
+fun FlymeTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+) {
+    val c = LocalFlyme.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label?.let { { Text(it, style = FlymeType.caption) } },
+        placeholder = placeholder?.let {
+            { Text(it, style = FlymeType.body, color = c.ink3) }
+        },
+        singleLine = singleLine,
+        textStyle = FlymeType.body.copy(color = c.ink),
+        shape = RoundedCornerShape(FlymeTokens.radiusInner),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = c.ink,
+            unfocusedBorderColor = c.hairline,
+            focusedContainerColor = c.surface,
+            unfocusedContainerColor = c.inset.copy(alpha = 0.55f),
+            focusedLabelColor = c.ink2,
+            unfocusedLabelColor = c.ink2,
+            cursorColor = c.ink,
+        ),
+    )
+}
+
+/** 入口分组分隔线：与入口行图标列对齐缩进（16+44+12），组与组之间用。 */
+@Composable
+fun EntryDivider() {
+    val c = LocalFlyme.current
+    Box(
+        Modifier.fillMaxWidth().padding(start = 72.dp, end = 16.dp)
+            .height(0.5.dp).background(c.hairline),
+    )
+}
+
+/**
+ * 歌单列表行（发现/我的共用同一几何）：52dp 封面（radiusCover）+
+ * 标题/副题 + 细线右箭头，整行一张卡。cover 槽位放 CoverImage 或
+ * UserPlaylistCoverImage。
+ */
+@Composable
+fun PlaylistListRow(
+    title: String,
+    subtitle: String,
+    clickLabel: String,
+    onClick: () -> Unit,
+    cover: @Composable () -> Unit,
+) {
+    val c = LocalFlyme.current
+    FlymeCard(
+        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        onClick = onClick, clickLabel = clickLabel,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            cover()
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title, style = FlymeType.cardTitle,
+                    fontWeight = FontWeight.SemiBold, color = c.ink,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle, style = FlymeType.caption, color = c.ink2,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FlymeChevron()
+        }
+    }
 }

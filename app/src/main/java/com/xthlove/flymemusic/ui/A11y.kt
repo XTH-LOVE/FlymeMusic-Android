@@ -3,7 +3,9 @@ package com.xthlove.flymemusic.ui
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -15,9 +17,12 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
+import com.xthlove.flymemusic.data.Store
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -27,6 +32,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -64,7 +70,18 @@ class FlymeHaptics internal constructor(private val perform: (HapticFeedbackType
 @Composable
 fun rememberFlymeHaptics(): FlymeHaptics {
     val haptic = LocalHapticFeedback.current
-    return remember(haptic) { FlymeHaptics { haptic.performHapticFeedback(it) } }
+    // 触觉反馈设置全局门控：旧版只有播放页读 hapticFeedback，
+    // 其余页面 flymeClickable 默认照震，设置关了也关不掉（假开关）。
+    // Store 已单例化，这里直接读共享设置并订阅版本变化即时生效。
+    val context = LocalContext.current
+    val store = remember(context) { Store.get(context.applicationContext) }
+    val settingsVer by store.settingsVersion.collectAsState()
+    val enabled = remember(settingsVer) { store.hapticFeedback }
+    return remember(haptic, enabled) {
+        FlymeHaptics { type ->
+            if (enabled) haptic.performHapticFeedback(type)
+        }
+    }
 }
 
 // ---------------- 读屏语义 ----------------
@@ -93,6 +110,7 @@ fun Modifier.a11yLiveRegion(label: String): Modifier =
  * 注意：缩放只作用于本修饰符之后的内容/背景，调用方把 clip/background
  * 放在 flymeClickable 之后，整颗按钮才会一起缩（共享组件均已如此排布）。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.flymeClickable(
     label: String,
@@ -104,6 +122,10 @@ fun Modifier.flymeClickable(
     // 容器内还有独立按钮（迷你播放器/歌曲行/卡片）时传 false，
     // 否则内层按钮的读屏节点会被合并吞掉、无法单独聚焦
     mergeDescendants: Boolean = true,
+    // 长按动作（歌曲行长按菜单等）；null 时不注册长按，与旧行为一致。
+    // 触觉由调用方在 onLongClick 内触发（长按档位），这里不叠加点按触觉。
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     onClick: () -> Unit,
 ): Modifier {
     val haptics = rememberFlymeHaptics()
@@ -123,21 +145,55 @@ fun Modifier.flymeClickable(
             this.role = role
             if (selected != null) this.selected = selected
         }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClickLabel = label,
-            role = role,
-        ) {
-            if (haptic) haptics.tap()
-            onClick()
-        }
+        .then(
+            if (onLongClick != null) {
+                Modifier.combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClickLabel = label,
+                    role = role,
+                    onLongClickLabel = onLongClickLabel,
+                    onLongClick = onLongClick,
+                ) {
+                    if (haptic) haptics.tap()
+                    onClick()
+                }
+            } else {
+                Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClickLabel = label,
+                    role = role,
+                ) {
+                    if (haptic) haptics.tap()
+                    onClick()
+                }
+            }
+        )
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
 }
+
+/** 标题语义：读屏可按标题跳转（区块标题/页标题批量使用）。 */
+fun Modifier.a11yHeading(): Modifier = this.semantics { heading() }
+
+/** 开关读屏名称 + 状态（裸 Switch 批量补：名称说清控制什么）。 */
+fun Modifier.a11ySwitch(name: String, checked: Boolean): Modifier =
+    this.semantics {
+        contentDescription = name
+        stateDescription = if (checked) "已开启" else "已关闭"
+    }
+
+/** 滑杆读屏名称 + 当前值（裸 Slider 批量补）。 */
+fun Modifier.a11ySlider(name: String, valueText: String): Modifier =
+    this.semantics {
+        contentDescription = name
+        stateDescription = valueText
+    }
 
 /** 最小 48dp 触摸目标（视觉尺寸不变时用外层 Box 包裹）。 */
 fun Modifier.minTouchTarget(): Modifier = this.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -208,3 +264,25 @@ fun TwoPaneLayout(
 /** 是否双栏（供页面决定是否隐藏列表内的返回/入口等）。 */
 @Composable
 fun isTwoPane(): Boolean = LocalFlymeWindowSize.current == FlymeWindowSize.Expanded
+
+/** 底部 dock（迷你播放器+标签栏）最大宽度：平板/横屏不横贯整屏，居中限宽。 */
+@Composable
+fun flymeDockMaxWidth(): Dp = when (LocalFlymeWindowSize.current) {
+    FlymeWindowSize.Compact -> Dp.Infinity
+    FlymeWindowSize.Medium -> 640.dp
+    FlymeWindowSize.Expanded -> 720.dp
+}
+
+/**
+ * 横屏/矮屏底部留白：按窗口高度适配，矮屏收紧 dock 下边距，
+ * 给内容多留纵向空间；正常高度保持定稿 14dp。
+ */
+@Composable
+fun flymeDockBottomPadding(): Dp {
+    val heightDp = LocalConfiguration.current.screenHeightDp
+    return when {
+        heightDp < 420 -> 8.dp
+        heightDp < 560 -> 10.dp
+        else -> 14.dp
+    }
+}

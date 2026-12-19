@@ -13,13 +13,12 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.CreativeAStore
 
 /**
@@ -43,6 +42,8 @@ data object CreativeLyricJournal : Screen
 /** 创意玩法中心：五个功能的统一入口。 */
 @Composable
 fun CreativeAHubPage(vm: AppViewModel) {
+    val content = rememberContentStore()
+    var showFeatureSearch by remember { mutableStateOf(false) }
     val c = LocalFlyme.current
     val playerState by vm.player.state.collectAsState()
     val journal by CreativeAStore.get(LocalContext.current)
@@ -56,42 +57,46 @@ fun CreativeAHubPage(vm: AppViewModel) {
         item {
             SubPageHeader(vm, "创意玩法")
             Text(
-                "心电图看情绪起伏，分耳各听一首，哼一段找同风格，"
-                    + "按天气配歌，把喜欢的歌词句做成手账。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                "围绕正在播的歌做文章，或换个听法。",
+                style = FlymeType.caption, color = c.ink2,
             )
+            Spacer(Modifier.height(12.dp))
+            FeatureSearchBar { showFeatureSearch = true }
+            if (showFeatureSearch) {
+                FeatureSearchSheet(vm) { showFeatureSearch = false }
+            }
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
+                HubGroupLabel("围绕这首歌", first = true)
                 EntryRow(
                     Icons.Outlined.ShowChart, "歌词心电图",
-                    if (current != null) "《${current.name}》的情绪与能量曲线，点段落跳转"
-                    else "先播放一首歌，再看它的情绪曲线",
-                ) { vm.navigate(CreativeLyricEcg) }
-                EntryRow(
-                    Icons.Outlined.Headphones, "双人耳机分声道",
-                    "左耳一首、右耳一首，音量各自调",
-                ) { vm.navigate(CreativeDualEar) }
-                EntryRow(
-                    Icons.Outlined.Mic, "哼唱找歌单",
-                    "哼一段旋律，按轮廓找同风格的歌",
-                ) { vm.navigate(CreativeHumPlaylist) }
-                EntryRow(
-                    Icons.Outlined.WbSunny, "天气电台",
-                    "真实天气配歌，生成队列直接开播",
-                ) { vm.navigate(CreativeWeatherRadio) }
+                    if (current != null) "看《${current.name}》的情绪曲线，点段落跳转"
+                    else "播放一首歌，看它的情绪与能量曲线",
+                ) { content.recordFeatureUse("lyric-ecg"); vm.navigate(CreativeLyricEcg) }
                 EntryRow(
                     Icons.Outlined.Book, "歌词手账",
                     if (journal.isEmpty()) "收藏喜欢的歌词句，排版导出成图"
-                    else "已收藏 ${journal.size} 句，可排版导出",
-                ) { vm.navigate(CreativeLyricJournal) }
+                    else "收藏歌词句排版导出 · 已收 ${journal.size} 句",
+                ) { content.recordFeatureUse("journal"); vm.navigate(CreativeLyricJournal) }
+                HubGroupLabel("换个听法")
+                EntryRow(
+                    Icons.Outlined.Headphones, "双人耳机分声道",
+                    "一副耳机两人分：左耳一首、右耳一首",
+                ) { content.recordFeatureUse("dual-ear"); vm.navigate(CreativeDualEar) }
+                EntryRow(
+                    Icons.Outlined.Mic, "哼唱找歌单",
+                    "哼一段旋律，按音高轮廓找同风格的歌",
+                ) { content.recordFeatureUse("hum"); vm.navigate(CreativeHumPlaylist) }
+                EntryRow(
+                    Icons.Outlined.WbSunny, "天气电台",
+                    "按你这里的真实天气配一队歌开播",
+                ) { content.recordFeatureUse("weather"); vm.navigate(CreativeWeatherRadio) }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "说明：心电图是歌词文本的真实计算（情绪词+演唱密度），"
-                    + "音频实测能量单独叠加标注；哼唱没有识别接口，"
-                    + "只按音高轮廓找同风格，不假装认出歌名；"
-                    + "天气来自 Open-Meteo 免 Key 接口。",
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                "心电图按歌词文本计算，音频能量单独标注；哼唱只找同风格、"
+                    + "不认歌名；天气来自公开天气服务。",
+                style = FlymeType.micro, color = c.ink3,
             )
         }
     }

@@ -13,13 +13,12 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.headphoneSpeakerContinue
 import com.xthlove.flymemusic.data.silenceSkipEnabled
 
@@ -42,6 +41,8 @@ data object CreativeLyricContinue : Screen
 /** 创意中心 B：五个玩法的统一入口。 */
 @Composable
 fun CreativeBHubPage(vm: AppViewModel) {
+    val content = rememberContentStore()
+    var showFeatureSearch by remember { mutableStateOf(false) }
     val c = LocalFlyme.current
     val events by vm.store.events.collectAsState()
     val favorites by vm.store.favorites.collectAsState()
@@ -56,45 +57,51 @@ fun CreativeBHubPage(vm: AppViewModel) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 190.dp),
     ) {
         item {
-            SubPageHeader(vm, "创意玩法")
+            SubPageHeader(vm, "时光与拼图")
             Text(
-                "都用你的真实收藏、播放记录和正在播的歌，不编数据。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                "用你的收藏、播放记录和正在播的歌，不编数据。",
+                style = FlymeType.caption, color = c.ink2,
             )
+            Spacer(Modifier.height(12.dp))
+            FeatureSearchBar { showFeatureSearch = true }
+            if (showFeatureSearch) {
+                FeatureSearchSheet(vm) { showFeatureSearch = false }
+            }
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
+                HubGroupLabel("回看与创作", first = true)
                 EntryRow(
                     Icons.Outlined.CalendarMonth, "时光机点歌",
-                    if (events.isEmpty()) "选一天，回放那天听过的歌"
-                    else "已记录 ${events.size} 次播放，选一天整队回放",
-                ) { vm.navigate(CreativeTimeMachine) }
+                    if (events.isEmpty()) "选一天，整队回放那天听过的歌"
+                    else "选一天回放那天的歌 · 已记录 ${events.size} 次",
+                ) { content.recordFeatureUse("time-machine"); vm.navigate(CreativeTimeMachine) }
                 EntryRow(
                     Icons.Outlined.GridView, "封面拼图墙",
-                    if (favorites.isEmpty()) "收藏封面拼成壁纸，保存或分享"
-                    else "${favorites.size} 首收藏的封面，拼成壁纸导出",
-                ) { vm.navigate(CreativeCoverWall) }
-                EntryRow(
-                    Icons.Outlined.SkipNext, "静音段跳过",
-                    if (silenceOn) "已开启：长前奏与长间奏自动快进"
-                    else "长前奏、长间奏自动快进（默认关）",
-                ) { vm.navigate(CreativePlaybackTweaks) }
-                EntryRow(
-                    Icons.Outlined.Headphones, "摘耳机外放续播",
-                    if (speakerOn) "已开启：摘下耳机切外放继续播"
-                    else "摘下耳机不暂停，切外放继续播（默认关）",
-                ) { vm.navigate(CreativePlaybackTweaks) }
+                    if (favorites.isEmpty()) "把收藏封面拼成壁纸，保存或分享"
+                    else "收藏封面拼壁纸导出 · 共 ${favorites.size} 首",
+                ) { content.recordFeatureUse("cover-wall"); vm.navigate(CreativeCoverWall) }
                 EntryRow(
                     Icons.Outlined.AutoAwesome, "AI 续写歌词",
-                    playerState.current?.let { "为《${it.name}》续写一段并做海报" }
-                        ?: "基于正在播的歌的真实歌词续写一段",
-                ) { vm.navigate(CreativeLyricContinue) }
+                    playerState.current?.let { "接着《${it.name}》的歌词续写一段做海报" }
+                        ?: "接着正在播的歌的歌词续写一段",
+                ) { content.recordFeatureUse("lyric-continue"); vm.navigate(CreativeLyricContinue) }
+                HubGroupLabel("播放小机关")
+                EntryRow(
+                    Icons.Outlined.SkipNext, "静音段跳过",
+                    if (silenceOn) "长前奏与间奏自动快进 · 已开启"
+                    else "长前奏与间奏自动快进 · 默认关",
+                ) { content.recordFeatureUse("playback-tweaks"); vm.navigate(CreativePlaybackTweaks) }
+                EntryRow(
+                    Icons.Outlined.Headphones, "摘耳机外放续播",
+                    if (speakerOn) "摘下耳机切外放继续播 · 已开启"
+                    else "摘下耳机不暂停、切外放续播 · 默认关",
+                ) { content.recordFeatureUse("playback-tweaks"); vm.navigate(CreativePlaybackTweaks) }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "说明：静音段跳过按歌词时间轴判定（间奏有乐器声也会跳，" +
-                    "无歌词不跳）；AI 续写需要已配置的模型，没配置会明说，" +
-                    "不会拿本地模板冒充。两处开关默认都关。",
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                "静音段按歌词时间轴判定，无歌词不跳；AI 续写需已配置模型，" +
+                    "没配置会明说，不拿模板冒充。",
+                style = FlymeType.micro, color = c.ink3,
             )
         }
     }
