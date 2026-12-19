@@ -162,7 +162,12 @@ fun HumPlaylistPage(vm: AppViewModel) {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) startRecording()
-        else message = "需要麦克风权限才能录哼唱，可在系统设置里开启"
+        else {
+            message = "需要麦克风权限才能录哼唱。"
+            vm.toastWithAction("麦克风权限未开启", "去系统设置") {
+                openAppSettings(context)
+            }
+        }
     }
 
     fun generate() {
@@ -205,7 +210,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                     // 录音波形（真实电平）
                     Canvas(
                         Modifier.fillMaxWidth().height(72.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                             .background(c.inset),
                     ) {
                         val midY = size.height / 2
@@ -261,7 +266,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                         Spacer(Modifier.width(12.dp))
                         Text(
                             "哼 5–15 秒副歌部分效果最好",
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                     }
                 }
@@ -276,7 +281,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                         PitchContour(p)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            p.summary, fontSize = 14.sp, lineHeight = 19.sp, color = c.ink,
+                            p.summary, style = FlymeType.caption, color = c.ink,
                         )
                         Text(
                             buildString {
@@ -287,7 +292,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                                 append(" · 约 ${p.noteCount} 个音符段")
                                 p.bpm?.let { append(" · 节奏约 ${it.toInt()} BPM") }
                             },
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink2,
+                            style = FlymeType.micro, color = c.ink2,
                         )
                     }
                 }
@@ -306,7 +311,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                 listOf("治愈", "伤感", "热血", "安静", "怀旧").forEach { m ->
                     val selected = mood == m
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp))
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                             .background(if (selected) c.ink else c.inset)
                             .flymeClickable(
                                 "心情 $m", selected = if (selected) true else null,
@@ -314,7 +319,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     ) {
                         Text(
-                            m, fontSize = 14.sp, lineHeight = 18.sp,
+                            m, style = FlymeType.caption,
                             color = if (selected) {
                                 if (c.dark) Color(0xFF111114) else Color.White
                             } else c.ink,
@@ -328,7 +333,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
             InkPillButton(if (generating) "生成中…" else "生成同风格歌单") { generate() }
             if (message != null) {
                 Spacer(Modifier.height(10.dp))
-                Text(message!!, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                Text(friendlyErrorMessage(message), style = FlymeType.caption, color = c.warn)
             }
 
             if (playlist.isNotEmpty()) {
@@ -341,7 +346,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                         CreativeSectionTitle("同风格歌单", "${playlist.size} 首 · 真实搜索结果")
                     }
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
                             .flymeClickable("存为我的歌单") {
                                 val created = vm.store.createPlaylist("哼唱同风格")
                                 playlist.forEach { vm.store.addToPlaylist(created.id, it) }
@@ -349,7 +354,7 @@ fun HumPlaylistPage(vm: AppViewModel) {
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        Text("存为歌单", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink)
+                        Text("存为歌单", style = FlymeType.caption, color = c.ink)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -366,7 +371,7 @@ private fun PitchContour(profile: HumProfile) {
     val voiced = profile.points.filter { it.freqHz > 0f }
     Canvas(
         Modifier.fillMaxWidth().height(96.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusInner))
             .background(c.inset),
     ) {
         if (voiced.size < 2 || profile.durationMs <= 0) return@Canvas

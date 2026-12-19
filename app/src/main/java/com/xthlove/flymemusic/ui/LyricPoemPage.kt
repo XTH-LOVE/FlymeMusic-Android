@@ -20,7 +20,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -193,12 +192,12 @@ fun LyricPoemPage(vm: AppViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        current.name, fontSize = 18.sp, lineHeight = 23.sp,
+                        current.name, style = FlymeType.title,
                         fontWeight = FontWeight.Bold, color = c.ink,
                     )
                     Text(
                         "${current.artistText} · 歌词 ${lyricLines.size} 行",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
@@ -216,7 +215,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                     FlymeCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
                             Text(
-                                "改写风格", fontSize = 16.sp, lineHeight = 20.sp,
+                                "改写风格", style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                             Spacer(Modifier.height(10.dp))
@@ -234,7 +233,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                     },
                                 ) { rewriteToPoem() }
                                 if (aiBusy) {
-                                    CircularProgressIndicator(
+                                    FlymeLoadingIndicator(
                                         Modifier.size(20.dp),
                                         color = c.ink2, strokeWidth = 2.dp,
                                     )
@@ -246,7 +245,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                     "AI 改写没成功：$aiError。" +
                                         "可以检查 AI 助手里的模型配置，或直接朗读歌词原文（下面按钮），" +
                                         "原文朗读不会冒充诗作。",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                                    style = FlymeType.caption, color = c.warn,
                                 )
                             }
                         }
@@ -261,7 +260,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                     val active = speaking && readingPoem && i == currentLine
                                     Text(
                                         line.ifBlank { " " },
-                                        fontSize = 17.sp, lineHeight = 27.sp,
+                                        style = FlymeType.cardTitle,
                                         fontWeight = if (active) FontWeight.Bold
                                             else FontWeight.Normal,
                                         color = if (active) c.emerald else c.ink,
@@ -277,7 +276,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                     ) { speak(poem.lines(), isPoem = true) }
                                     Box(
                                         Modifier.height(48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
+                                            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                             .background(c.inset)
                                             .flymeClickable("复制诗作") {
                                                 clipboard.setText(AnnotatedString(poem))
@@ -293,7 +292,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                "复制", fontSize = 14.sp, lineHeight = 18.sp,
+                                                "复制", style = FlymeType.body,
                                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                             )
                                         }
@@ -320,12 +319,12 @@ fun LyricPoemPage(vm: AppViewModel) {
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "朗读歌词原文", fontSize = 16.sp, lineHeight = 20.sp,
+                                        "朗读歌词原文", style = FlymeType.cardTitle,
                                         fontWeight = FontWeight.SemiBold, color = c.ink,
                                     )
                                     Text(
                                         "不经 AI，逐行读原歌词；无模型时这是兜底读法",
-                                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                        style = FlymeType.caption, color = c.ink2,
                                     )
                                 }
                                 InkPillButton(
@@ -353,7 +352,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     ttsError ?: "",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                                    style = FlymeType.caption, color = c.warn,
                                 )
                             }
                         }
@@ -368,7 +367,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                                 val active = speaking && !readingPoem && i == currentLine
                                 Text(
                                     line,
-                                    fontSize = 15.sp, lineHeight = 23.sp,
+                                    style = FlymeType.body,
                                     fontWeight = if (active) FontWeight.Bold
                                         else FontWeight.Normal,
                                     color = if (active) c.emerald else c.ink2,
@@ -377,7 +376,7 @@ fun LyricPoemPage(vm: AppViewModel) {
                             if (lyricLines.size > 80) {
                                 Text(
                                     "……共 ${lyricLines.size} 行，朗读会读完全部",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
+                                    style = FlymeType.caption, color = c.ink3,
                                 )
                             }
                         }

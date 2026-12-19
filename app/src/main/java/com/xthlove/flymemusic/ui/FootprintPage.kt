@@ -98,7 +98,9 @@ fun FootprintPage(vm: AppViewModel) {
             vm.toast("已获得粗略定位权限，只用来反查城市名")
             recordCurrentCity()
         } else {
-            vm.toast("没给定位权限也没关系，下面手动添加城市一样能记")
+            vm.toastWithAction(
+                "没给定位权限也没关系，下面手动添加城市一样能记", "去系统设置",
+            ) { openAppSettings(context) }
         }
     }
 
@@ -111,7 +113,7 @@ fun FootprintPage(vm: AppViewModel) {
             Text(
                 "把听歌的城市一座座点亮。这里没有地图 SDK，" +
                     "用城市卡片墙加时间线呈现你的足迹。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -134,7 +136,7 @@ fun FootprintPage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "记录当前城市", fontSize = 16.sp, lineHeight = 20.sp,
+                        "记录当前城市", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(4.dp))
@@ -146,7 +148,7 @@ fun FootprintPage(vm: AppViewModel) {
                             "需要粗略定位权限（只到城市级，不要精确位置）。" +
                                 "坐标只在内存里反查城市名，不保存、不上传。"
                         },
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(12.dp))
                     InkPillButton(
@@ -186,37 +188,35 @@ fun FootprintPage(vm: AppViewModel) {
                 }
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "手动添加城市", fontSize = 16.sp, lineHeight = 20.sp,
+                        "手动添加城市", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "没权限或想补记去过的城市，直接输入城市名。",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.weight(1f).height(48.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                                 .background(c.inset)
-                                .border(0.5.dp, c.hairline, RoundedCornerShape(16.dp))
+                                .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusInner))
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             if (manualCity.isEmpty()) {
                                 Text(
                                     "例如：贵德 / 公主岭 / 成都",
-                                    fontSize = 15.sp, lineHeight = 20.sp, color = c.ink3,
+                                    style = FlymeType.body, color = c.ink3,
                                 )
                             }
                             BasicTextField(
                                 value = manualCity,
                                 onValueChange = { manualCity = it.take(40) },
                                 singleLine = true,
-                                textStyle = TextStyle(
-                                    fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
-                                ),
+                                textStyle = FlymeType.body.copy(color = c.ink),
                                 cursorBrush = SolidColor(c.ink),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -224,7 +224,7 @@ fun FootprintPage(vm: AppViewModel) {
                         Spacer(Modifier.width(10.dp))
                         Box(
                             Modifier.height(48.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.inset)
                                 .flymeClickable("添加城市到足迹") {
                                     val entry = store.recordFootprint(
@@ -242,7 +242,7 @@ fun FootprintPage(vm: AppViewModel) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "添加", fontSize = 15.sp, lineHeight = 19.sp,
+                                "添加", style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
@@ -313,7 +313,7 @@ fun FootprintPage(vm: AppViewModel) {
                                         if (entry.region.isNotBlank()) append(" · ${entry.region}")
                                         append(" · 第 ${entry.count} 次")
                                     },
-                                    fontSize = 15.sp, lineHeight = 20.sp,
+                                    style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 Text(
@@ -327,7 +327,7 @@ fun FootprintPage(vm: AppViewModel) {
                                             append(" · 在听《${entry.lastTrackName}》")
                                         }
                                     },
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -349,14 +349,14 @@ fun FootprintPage(vm: AppViewModel) {
                 Spacer(Modifier.height(12.dp))
                 Box(
                     Modifier.height(44.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                         .background(c.inset)
                         .flymeClickable("清空全部足迹") { confirmClear = true }
                         .padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "清空全部足迹", fontSize = 14.sp, lineHeight = 18.sp,
+                        "清空全部足迹", style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.warn,
                     )
                 }
@@ -388,11 +388,11 @@ private fun FootprintStat(value: String, label: String) {
     val c = LocalFlyme.current
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            value, fontSize = 22.sp, lineHeight = 28.sp,
+            value, style = FlymeType.titleLarge,
             fontWeight = FontWeight.Bold, color = c.ink,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = c.ink2)
+        Text(label, style = FlymeType.micro, color = c.ink2)
     }
 }
 
@@ -413,13 +413,13 @@ private fun FootprintCityCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    entry.city, fontSize = 19.sp, lineHeight = 24.sp,
+                    entry.city, style = FlymeType.sheetTitle,
                     fontWeight = FontWeight.Bold, color = c.ink,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
-                    Modifier.size(36.dp)
+                    Modifier.size(48.dp)
                         .flymeClickable("删除${entry.city}的足迹") { onDelete() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -431,20 +431,20 @@ private fun FootprintCityCard(
             }
             if (entry.region.isNotBlank()) {
                 Text(
-                    entry.region, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                    entry.region, style = FlymeType.caption, color = c.ink2,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
                 "听过 ${entry.count} 次 · 最近 ${batch3BDateText(entry.lastAt)}",
-                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             if (entry.lastTrackName.isNotBlank()) {
                 Text(
                     "在听《${entry.lastTrackName}》" +
                         if (entry.lastArtist.isNotBlank()) " · ${entry.lastArtist}" else "",
-                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }

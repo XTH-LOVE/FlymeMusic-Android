@@ -13,13 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -84,7 +84,7 @@ fun DualEarPage(vm: AppViewModel) {
             SubPageHeader(vm, "双人耳机分声道")
             Text(
                 "一副耳机两个人分：一人戴左耳、一人戴右耳，各听各的歌。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -183,11 +183,11 @@ private fun EarSideCard(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        title, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        title, style = FlymeType.caption, color = c.ink2,
                     )
                     Text(
                         track?.name ?: "还没选歌",
-                        fontSize = 17.sp, lineHeight = 22.sp,
+                        style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -203,7 +203,7 @@ private fun EarSideCard(
                                     else track.durationMs,
                                 )
                         },
-                        fontSize = 13.sp, lineHeight = 17.sp,
+                        style = FlymeType.caption,
                         color = if (sideState.error != null) c.warn else c.ink2,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -219,7 +219,7 @@ private fun EarSideCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (sideState.loading) {
-                            CircularProgressIndicator(
+                            FlymeLoadingIndicator(
                                 Modifier.size(22.dp),
                                 color = if (c.dark) Color(0xFF111114) else Color.White,
                                 strokeWidth = 2.dp,
@@ -238,27 +238,28 @@ private fun EarSideCard(
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("音量", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                Text("音量", style = FlymeType.caption, color = c.ink2)
                 Slider(
                     value = sideState.volume,
                     onValueChange = onVolume,
                     valueRange = 0f..1f,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                        .a11ySlider("音量", "${(sideState.volume * 100).toInt()}%"),
                 )
                 Text(
                     "${(sideState.volume * 100).toInt()}%",
-                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                 )
                 Spacer(Modifier.width(12.dp))
                 Box(
-                    Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(999.dp))
+                    Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(FlymeTokens.radiusChip))
                         .background(c.inset)
                         .flymeClickable("为${title}选歌") { onPick() }
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                 ) {
                     Text(
                         if (track == null) "选歌" else "换一首",
-                        fontSize = 14.sp, lineHeight = 18.sp,
+                        style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                 }
@@ -282,7 +283,7 @@ private fun DualEarPicker(vm: AppViewModel, side: EarSide, onPick: (Track) -> Un
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 32.dp)) {
         Text(
             if (side == EarSide.LEFT) "给左耳选歌" else "给右耳选歌",
-            fontSize = 20.sp, lineHeight = 26.sp,
+            style = FlymeType.sheetTitle,
             fontWeight = FontWeight.Bold, color = c.ink,
         )
         Spacer(Modifier.height(12.dp))
@@ -309,7 +310,7 @@ private fun DualEarPicker(vm: AppViewModel, side: EarSide, onPick: (Track) -> Un
         }
         if (message != null) {
             Spacer(Modifier.height(8.dp))
-            Text(message!!, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+            Text(friendlyErrorMessage(message), style = FlymeType.caption, color = c.warn)
         }
         val shown = when {
             results.isNotEmpty() -> "搜索结果" to results
@@ -323,8 +324,12 @@ private fun DualEarPicker(vm: AppViewModel, side: EarSide, onPick: (Track) -> Un
             CreativeNote("这里还没有歌，先在上面搜索一首。")
         } else {
             LazyColumn(Modifier.height(360.dp)) {
-                items(shown.second.size) { i ->
-                    val track = shown.second[i]
+                itemsIndexed(
+                    shown.second,
+                    key = { i, t -> "dualear:${t.key}:$i" },
+                    contentType = { _, _ -> "track" },
+                ) { _, track ->
+                    Box(Modifier.animateItem()) {
                     TrackRow(
                         track = track,
                         coverUrl = vm.coverOf(track),
@@ -332,6 +337,7 @@ private fun DualEarPicker(vm: AppViewModel, side: EarSide, onPick: (Track) -> Un
                         onClick = { onPick(track) },
                         onToggleFavorite = { vm.store.toggleFavorite(track) },
                     )
+                    }
                 }
             }
         }

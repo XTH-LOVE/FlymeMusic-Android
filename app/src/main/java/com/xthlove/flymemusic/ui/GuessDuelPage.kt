@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -276,25 +275,25 @@ fun GuessDuelPage(vm: AppViewModel) {
                 val active = phase != DuelPhase.FINISHED && currentPlayer == idx
                 Box(
                     Modifier.weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                         .background(if (active) c.ink else c.surface)
                         .border(
                             1.dp, if (active) c.ink else c.hairline,
-                            RoundedCornerShape(18.dp),
+                            RoundedCornerShape(FlymeTokens.radiusInner),
                         )
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     Column {
                         Text(
                             name + if (active) " · 答题中" else "",
-                            fontSize = 13.sp, lineHeight = 17.sp,
+                            style = FlymeType.caption,
                             fontWeight = FontWeight.SemiBold,
                             color = if (active) c.onInk else c.ink2,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "$score 分" + if (streak >= 2) " · 连对 $streak" else "",
-                            fontSize = 20.sp, lineHeight = 25.sp,
+                            style = FlymeType.sheetTitle,
                             fontWeight = FontWeight.Bold,
                             color = if (active) c.onInk else c.ink,
                         )
@@ -312,7 +311,7 @@ fun GuessDuelPage(vm: AppViewModel) {
             SubPageHeader(vm, "双人猜歌对战")
             Text(
                 "两个人轮流听前奏猜歌名，答得越快、连对越多，分越高。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -374,16 +373,16 @@ fun GuessDuelPage(vm: AppViewModel) {
                         )
                         error?.let {
                             Spacer(Modifier.height(10.dp))
-                            Text(it, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                            Text(it, style = FlymeType.caption, color = c.warn)
                         }
                         Spacer(Modifier.height(14.dp))
                         if (phase == DuelPhase.LOADING) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
+                                FlymeLoadingIndicator(
                                     color = c.ink, modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text("正在出题…", fontSize = 14.sp, color = c.ink2)
+                                Text("正在出题…", style = FlymeType.caption, color = c.ink2)
                             }
                         } else {
                             InkPillButton("开始对战") { startGame() }
@@ -403,7 +402,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                                             1 -> " · ${d.nameB} 胜"
                                             else -> " · 平局"
                                         },
-                                    fontSize = 14.sp, lineHeight = 20.sp, color = c.ink,
+                                    style = FlymeType.caption, color = c.ink,
                                 )
                             }
                         }
@@ -431,13 +430,13 @@ fun GuessDuelPage(vm: AppViewModel) {
                                 1 -> "$nameB 赢了"
                                 else -> "平局"
                             },
-                            fontSize = 30.sp, lineHeight = 36.sp,
+                            style = FlymeType.display,
                             fontWeight = FontWeight.Bold, color = c.ink,
                         )
                         Text(
                             "$nameA $scoreA 分（答对 $correctA/$roundsEach） · " +
                                 "$nameB $scoreB 分（答对 $correctB/$roundsEach）",
-                            fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -467,7 +466,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                     Text(
                         "第 ${round + 1} / ${questions.size} 题 · " +
                             "${currentName}的第 ${round / 2 + 1} 题",
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
+                        style = FlymeType.body, fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(14.dp))
 
@@ -480,14 +479,14 @@ fun GuessDuelPage(vm: AppViewModel) {
                                 ) {
                                     Text(
                                         "把手机交给 $currentName",
-                                        fontSize = 22.sp, lineHeight = 28.sp,
+                                        style = FlymeType.titleLarge,
                                         fontWeight = FontWeight.Bold, color = c.ink,
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Text(
                                         "准备好后点开始，会播放 $snippetSec 秒前奏，" +
                                             "然后四选一，20 秒内作答。",
-                                        fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                                        style = FlymeType.caption, color = c.ink2,
                                     )
                                     Spacer(Modifier.height(18.dp))
                                     InkPillButton("$currentName 开始听前奏") {
@@ -510,13 +509,13 @@ fun GuessDuelPage(vm: AppViewModel) {
                                         Spacer(Modifier.height(12.dp))
                                         Text(
                                             "《${q.answer.name}》",
-                                            fontSize = 20.sp, lineHeight = 26.sp,
+                                            style = FlymeType.sheetTitle,
                                             fontWeight = FontWeight.Bold, color = c.ink,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             q.answer.artistText,
-                                            fontSize = 14.sp, lineHeight = 19.sp,
+                                            style = FlymeType.caption,
                                             color = c.ink2,
                                         )
                                         Spacer(Modifier.height(8.dp))
@@ -529,7 +528,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                                                     "$currentName 超时了，正确答案是它"
                                                 else -> "$currentName 答错了，正确答案是它"
                                             },
-                                            fontSize = 15.sp, lineHeight = 20.sp,
+                                            style = FlymeType.body,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (pickedKey == q.answer.key) {
                                                 c.emerald
@@ -563,7 +562,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                                                     }
                                                 else -> "$currentName，这是哪首歌？还剩 $remainSec 秒"
                                             },
-                                            fontSize = 16.sp, lineHeight = 21.sp,
+                                            style = FlymeType.cardTitle,
                                             fontWeight = FontWeight.SemiBold, color = c.ink,
                                         )
                                         Spacer(Modifier.height(10.dp))
@@ -597,11 +596,11 @@ fun GuessDuelPage(vm: AppViewModel) {
                                     }
                                     Box(
                                         Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                                             .background(c.surface)
                                             .border(
                                                 1.5.dp, borderColor,
-                                                RoundedCornerShape(18.dp),
+                                                RoundedCornerShape(FlymeTokens.radiusInner),
                                             )
                                             .flymeClickable(
                                                 "选项《${option.name}》",
@@ -613,7 +612,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                                             Column(Modifier.weight(1f)) {
                                                 Text(
                                                     "《${option.name}》",
-                                                    fontSize = 16.sp, lineHeight = 20.sp,
+                                                    style = FlymeType.cardTitle,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = c.ink, maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -621,7 +620,7 @@ fun GuessDuelPage(vm: AppViewModel) {
                                                 if (revealed) {
                                                     Text(
                                                         option.artistText,
-                                                        fontSize = 13.sp, lineHeight = 17.sp,
+                                                        style = FlymeType.caption,
                                                         color = c.ink2, maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )

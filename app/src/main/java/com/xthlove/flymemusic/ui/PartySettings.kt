@@ -34,8 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.danmakuAlpha
+import com.xthlove.flymemusic.data.danmakuDensity
 import com.xthlove.flymemusic.data.danmakuEnabled
 import com.xthlove.flymemusic.data.danmakuSpeed
+import com.xthlove.flymemusic.data.danmakuTextScale
+import com.xthlove.flymemusic.data.migrateDanmakuReadableDefaults
+import com.xthlove.flymemusic.data.resetDanmakuReadableDefaults
 import com.xthlove.flymemusic.data.headsetDoubleAction
 import com.xthlove.flymemusic.data.headsetTapEnabled
 import com.xthlove.flymemusic.data.headsetTripleAction
@@ -51,8 +55,7 @@ import com.xthlove.flymemusic.data.shakeSensitivity
 
 /**
  * 第三批 A 设置区：照片配乐 / 歌词弹幕 / 节拍闪光灯 / 摇一摇 /
- * 耳机多击。待接入：SettingsPages 的 LazyColumn 里加一行
- * item { PartySettingsSection(vm) { vm.navigate(Screen.PhotoMusic) } }。
+ * 耳机多击。已接入 SettingsPages（PartySettingsSection）。
  * 文案如实写清限制与代价（光敏、单击延迟、耳机差异）。
  */
 @Composable
@@ -63,6 +66,8 @@ fun PartySettingsSection(
     val c = LocalFlyme.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val settingsVer by vm.store.settingsVersion.collectAsState()
+    // 旧默认太密看不清：进设置页也一次性换清爽默认（滑杆随版本号刷新）
+    remember { vm.store.migrateDanmakuReadableDefaults() }
 
     var danmaku by remember(settingsVer) { mutableStateOf(vm.store.danmakuEnabled) }
     var danmakuSpeed by remember(settingsVer) {
@@ -70,6 +75,12 @@ fun PartySettingsSection(
     }
     var danmakuAlpha by remember(settingsVer) {
         mutableFloatStateOf(vm.store.danmakuAlpha)
+    }
+    var danmakuDensity by remember(settingsVer) {
+        mutableFloatStateOf(vm.store.danmakuDensity)
+    }
+    var danmakuTextScale by remember(settingsVer) {
+        mutableFloatStateOf(vm.store.danmakuTextScale)
     }
     var flash by remember(settingsVer) { mutableStateOf(vm.store.partyFlashEnabled) }
     var flashTorch by remember(settingsVer) {
@@ -115,10 +126,10 @@ fun PartySettingsSection(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    title, fontSize = 16.sp, lineHeight = 20.sp,
+                    title, style = FlymeType.cardTitle,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                 )
-                Text(desc, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                Text(desc, style = FlymeType.caption, color = c.ink2)
             }
             Switch(
                 checked = checked,
@@ -140,13 +151,14 @@ fun PartySettingsSection(
         valueText: String,
         onChange: (Float) -> Unit,
         onFinished: () -> Unit,
+        steps: Int = 0,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                label, fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2,
+                label, style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.width(52.dp),
             )
             Slider(
@@ -154,15 +166,15 @@ fun PartySettingsSection(
                 onValueChange = onChange,
                 onValueChangeFinished = onFinished,
                 valueRange = range,
+                steps = steps,
                 colors = SliderDefaults.colors(
                     thumbColor = c.ink, activeTrackColor = c.ink,
                     inactiveTrackColor = c.hairline,
                 ),
-                modifier = Modifier.weight(1f)
-                    .semantics { contentDescription = label },
+                modifier = Modifier.weight(1f).a11ySlider(label, valueText),
             )
             Text(
-                valueText, fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                valueText, style = FlymeType.caption, color = c.ink2,
                 modifier = Modifier.width(52.dp),
             )
         }
@@ -189,12 +201,12 @@ fun PartySettingsSection(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "照片配乐", fontSize = 16.sp, lineHeight = 20.sp,
+                            "照片配乐", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Text(
                             "选一张照片，按色调氛围配歌，生成分享图或 12 秒短视频",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     }
                     androidx.compose.material3.Icon(
@@ -217,26 +229,63 @@ fun PartySettingsSection(
             // ---------- 27 歌词弹幕 ----------
             SwitchRow(
                 "歌词弹幕",
-                "歌词页上部横飘当前句与下一句，不挡底部控制；" +
-                    "歌词页底部也有快速开关",
+                "真实歌词行横飘过歌词页上部，不挡当前行与底部控制，" +
+                    "触摸可穿透；歌词页底部也有快速开关",
                 danmaku,
             ) {
                 danmaku = it; vm.store.danmakuEnabled = it
             }
             if (danmaku) {
+                // 滑杆拖动即写 Store（步进量化限制写入次数），
+                // 播放页弹幕读最新配置即时生效，不用等松手
+                SliderRow(
+                    "密度", danmakuDensity, 0f..1f,
+                    "${(danmakuDensity * 100).toInt()}%",
+                    onChange = { danmakuDensity = it; vm.store.danmakuDensity = it },
+                    onFinished = { vm.store.danmakuDensity = danmakuDensity },
+                    steps = 19,
+                )
                 SliderRow(
                     "速度", danmakuSpeed, 0.5f..2f,
                     "${"%.1f".format(danmakuSpeed)}x",
-                    onChange = { danmakuSpeed = it },
+                    onChange = { danmakuSpeed = it; vm.store.danmakuSpeed = it },
                     onFinished = { vm.store.danmakuSpeed = danmakuSpeed },
+                    steps = 29,
                 )
                 SliderRow(
                     "透明度", danmakuAlpha, 0.25f..1f,
                     "${(danmakuAlpha * 100).toInt()}%",
-                    onChange = { danmakuAlpha = it },
+                    onChange = { danmakuAlpha = it; vm.store.danmakuAlpha = it },
                     onFinished = { vm.store.danmakuAlpha = danmakuAlpha },
+                    steps = 14,
                 )
-                Spacer(Modifier.height(8.dp))
+                SliderRow(
+                    "字号", danmakuTextScale, 0.85f..1.3f,
+                    "${(danmakuTextScale * 100).toInt()}%",
+                    onChange = { danmakuTextScale = it; vm.store.danmakuTextScale = it },
+                    onFinished = { vm.store.danmakuTextScale = danmakuTextScale },
+                    steps = 8,
+                )
+                Text(
+                    "默认清爽档：只飘当前句、2 条轨道、同屏最多 3 条，字大一号" +
+                        "慢飘。密度调高才加下一句/上一句与第 3 条轨道" +
+                        "（同屏最多 5 条）；字号对下一条飘入的弹幕生效。",
+                    style = FlymeType.micro, color = c.ink3,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                TextButton(
+                    onClick = {
+                        vm.store.resetDanmakuReadableDefaults()
+                        danmakuDensity = vm.store.danmakuDensity
+                        danmakuSpeed = vm.store.danmakuSpeed
+                        danmakuAlpha = vm.store.danmakuAlpha
+                        danmakuTextScale = vm.store.danmakuTextScale
+                        vm.toast("弹幕已恢复清爽默认")
+                    },
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+                ) {
+                    Text("恢复清爽默认", style = FlymeType.caption, color = c.ink2)
+                }
             }
             Divider()
 
@@ -274,7 +323,7 @@ fun PartySettingsSection(
                 Text(
                     "光敏提示：闪烁可能诱发光敏性不适，有癫痫史或对闪光敏感请勿开启，" +
                         "也不要对着他人眼睛闪。慢歌鼓点弱时会闪得稀疏，属正常。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.warn,
+                    style = FlymeType.micro, color = c.warn,
                     modifier = Modifier.padding(horizontal = 16.dp)
                         .padding(bottom = 12.dp),
                 )
@@ -305,7 +354,7 @@ fun PartySettingsSection(
                 )
                 Text(
                     "误触多就调低，摇不动就调高。放口袋里走路建议先关掉。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                     modifier = Modifier.padding(horizontal = 16.dp)
                         .padding(bottom = 12.dp),
                 )
@@ -324,7 +373,7 @@ fun PartySettingsSection(
             if (headset) {
                 Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
                     Text(
-                        "连击判定窗", fontSize = 14.sp, lineHeight = 18.sp,
+                        "连击判定窗", style = FlymeType.caption,
                         color = c.ink2,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -339,7 +388,7 @@ fun PartySettingsSection(
                     Spacer(Modifier.height(12.dp))
                     val actionKeys = listOf("next", "previous", "favorite", "voice", "none")
                     val actionLabels = listOf("下一首", "上一首", "收藏", "AI助手", "无")
-                    Text("双击动作", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text("双击动作", style = FlymeType.caption, color = c.ink2)
                     Spacer(Modifier.height(8.dp))
                     SegmentedControl(
                         actionLabels,
@@ -349,7 +398,7 @@ fun PartySettingsSection(
                         vm.store.headsetDoubleAction = headsetDouble
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("三击动作", fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2)
+                    Text("三击动作", style = FlymeType.caption, color = c.ink2)
                     Spacer(Modifier.height(8.dp))
                     SegmentedControl(
                         actionLabels,
@@ -364,7 +413,7 @@ fun PartySettingsSection(
                             "由这里识别多击；多数真无线耳机双击已在耳机里译成" +
                             "「下一首」直接发来，本来就能切歌，不受此开关影响；" +
                             "敲耳机壳的手势由耳机自己识别，App 只能收到它译出的媒体键。",
-                        fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                        style = FlymeType.micro, color = c.ink3,
                     )
                 }
             }

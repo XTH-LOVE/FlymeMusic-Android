@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -169,7 +168,7 @@ fun MoodDiaryPage(vm: AppViewModel) {
             SubPageHeader(vm, "心情日记")
             Text(
                 "写下今天，配一队歌。日记只存在这台手机里，不上传、不进备份导出。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
@@ -193,35 +192,36 @@ fun MoodDiaryPage(vm: AppViewModel) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "用 AI 理解日记配乐",
-                                fontSize = 15.sp, lineHeight = 19.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                             Text(
                                 if (aiOptIn) "已开启：生成时正文会发给当前 AI 服务换搜索词"
                                 else "默认关：只用本地规则，正文不出设备",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                style = FlymeType.micro, color = c.ink3,
                             )
                         }
                         Switch(
                             checked = aiOptIn,
+                            modifier = Modifier.a11ySwitch("用 AI 生成配乐搜索词", aiOptIn),
                             onCheckedChange = { vm.store.diaryAiOptIn = it },
                         )
                     }
                     error?.let {
                         Spacer(Modifier.height(10.dp))
-                        Text(it, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                        Text(it, style = FlymeType.caption, color = c.warn)
                     }
                     Spacer(Modifier.height(16.dp))
                     if (busy) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
+                            FlymeLoadingIndicator(
                                 color = c.ink, modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 if (aiOptIn) "AI 理解中，再去真实音源搜歌…"
                                 else "按心情去真实音源搜歌…",
-                                fontSize = 14.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                             )
                         }
                     } else {
@@ -263,22 +263,22 @@ fun MoodDiaryPage(vm: AppViewModel) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             entry.mood.label,
-                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
+                            style = FlymeType.body, fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             diaryDateText(entry.createdAt),
-                            fontSize = 12.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                         Spacer(Modifier.weight(1f))
                         if (entry.aiUsed) {
-                            Text("AI 配乐", fontSize = 12.sp, color = c.emerald)
+                            Text("AI 配乐", style = FlymeType.micro, color = c.emerald)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         entry.text,
-                        fontSize = 15.sp, lineHeight = 21.sp, color = c.ink,
+                        style = FlymeType.body, color = c.ink,
                         maxLines = if (expanded) Int.MAX_VALUE else 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().flymeClickable(
@@ -294,7 +294,7 @@ fun MoodDiaryPage(vm: AppViewModel) {
                         entry.tracks.take(8).forEach { t ->
                             Text(
                                 "《${t.name}》· ${t.artistText}",
-                                fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }

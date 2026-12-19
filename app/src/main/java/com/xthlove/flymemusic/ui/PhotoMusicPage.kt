@@ -31,12 +31,12 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,8 +75,7 @@ import java.io.File
  * 可再合成 12 秒短视频（照片推近 + 歌曲中段，尽力实现，
  * 失败明说原因并保留图片路径）。
  *
- * 待接入：AppState 加 Screen.PhotoMusic，AppRoot 加分支
- * PhotoMusicPage(vm) { vm.back() }，入口放发现页/我的页。
+ * 入口：我的页「照片配乐」/ 设置页，路由 Screen.PhotoMusic。
  */
 @Composable
 fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
@@ -146,8 +145,13 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             phase = "正在读取照片…"
-            val loaded = PhotoMusic.loadAndAnalyze(context, uri)
-            if (loaded == null) {
+            val loaded = try {
+                PhotoMusic.loadAndAnalyze(context, uri)
+            } catch (e: com.xthlove.flymemusic.data.PhotoImportException) {
+                phase = ""
+                vm.toast(e.message ?: "这张照片读不出来，换一张试试")
+                return@launch
+            } catch (e: Exception) {
                 phase = ""
                 vm.toast("这张照片读不出来，换一张试试")
                 return@launch
@@ -195,7 +199,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(44.dp)
+                Modifier.size(48.dp)
                     .flymeClickable("返回", haptic = vm.store.hapticFeedback) { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -203,12 +207,12 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    "照片配乐", fontSize = 24.sp, lineHeight = 30.sp,
+                    "照片配乐", style = FlymeType.stat,
                     fontWeight = FontWeight.Bold, color = c.ink,
                 )
                 Text(
                     "选一张照片，按画面色调给你配一首歌",
-                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                 )
             }
         }
@@ -232,14 +236,14 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        "从相册选一张照片", fontSize = 18.sp, lineHeight = 24.sp,
+                        "从相册选一张照片", style = FlymeType.title,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "本地分析照片的色调、明暗与冷暖，判断氛围后去真实音源配歌；" +
                             "照片不会上传。开启 AI 时只把色调描述发给你的模型。",
-                        fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(20.dp))
                     PrimaryPillButton("选择照片", enabled = !busy) { pick() }
@@ -255,7 +259,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth()
                     .aspectRatio(4f / 3f)
-                    .clip(RoundedCornerShape(26.dp)),
+                    .clip(RoundedCornerShape(FlymeTokens.radiusCard)),
             )
             Spacer(Modifier.height(14.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
@@ -269,12 +273,12 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Text(
                             mood?.let { "氛围：${it.label}" } ?: "氛围分析中…",
-                            fontSize = 17.sp, lineHeight = 22.sp,
+                            style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                             modifier = Modifier.weight(1f),
                         )
                         Box(
-                            Modifier.size(40.dp).flymeClickable(
+                            Modifier.size(48.dp).flymeClickable(
                                 "换一张照片", enabled = !busy,
                             ) { pick() },
                             contentAlignment = Alignment.Center,
@@ -288,7 +292,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         t.describe(),
-                        fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     mood?.let { m ->
                         Spacer(Modifier.height(4.dp))
@@ -299,7 +303,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                             } else {
                                 "氛围由本地色调规则判断，歌曲来自真实音源搜索"
                             },
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                     }
                 }
@@ -308,11 +312,11 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
             if (busy) {
                 Spacer(Modifier.height(18.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(
+                    FlymeLoadingIndicator(
                         Modifier.size(20.dp), color = c.ink, strokeWidth = 2.5.dp,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text(phase, fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2)
+                    Text(phase, style = FlymeType.caption, color = c.ink2)
                 }
             }
 
@@ -320,6 +324,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                 SectionTitle("为这张照片配的歌")
                 FlymeCard(Modifier.fillMaxWidth()) {
                     tracks.forEachIndexed { i, track ->
+                        key("${track.key}:$i") {
                         TrackRow(
                             track = track,
                             coverUrl = vm.coverOf(track),
@@ -338,11 +343,12 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                                     .background(c.hairline),
                             )
                         }
+                        }
                     }
                 }
                 Text(
                     "点一首生成分享图；播放按钮会把这批配歌加入队列连播。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -357,7 +363,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxWidth()
                         .aspectRatio(4f / 5f)
-                        .clip(RoundedCornerShape(26.dp)),
+                        .clip(RoundedCornerShape(FlymeTokens.radiusCard)),
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(
@@ -368,9 +374,10 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                         "播放这首", Icons.Outlined.PlayArrow,
                         Modifier.weight(1f), enabled = !busy,
                     ) {
+                        // 传被选中的 Track 本体定位：找不到就单播它，
+                        // 不 coerce 下标播列表第一首
                         val idx = tracks.indexOfFirst { it.key == sel.key }
-                            .coerceAtLeast(0)
-                        vm.player.playQueue(tracks, idx)
+                        vm.player.playClicked(tracks, sel, idx)
                         vm.toast("正在播放《${sel.name}》")
                     }
                     SecondaryPillButton(
@@ -411,7 +418,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 "配乐短视频（12 秒）",
-                                fontSize = 16.sp, lineHeight = 21.sp,
+                                style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
@@ -421,7 +428,7 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                                 "需要先拿到音频文件：已下载的歌最快；" +
                                 "在线歌曲会先下载整首再截段，弱网可能失败，" +
                                 "失败时仍可分享上面的图片。",
-                            fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                         if (videoProgress in 0f..1f) {
                             Spacer(Modifier.height(12.dp))
@@ -438,13 +445,13 @@ fun PhotoMusicPage(vm: AppViewModel, onBack: () -> Unit) {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "合成中 ${(videoProgress * 100).toInt()}%，请保持页面打开",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                style = FlymeType.micro, color = c.ink3,
                             )
                         }
                         if (videoError.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                videoError, fontSize = 13.sp, lineHeight = 18.sp,
+                                videoError, style = FlymeType.caption,
                                 color = c.warn,
                             )
                         }
@@ -521,13 +528,13 @@ private fun PrimaryPillButton(
     val c = LocalFlyme.current
     Box(
         Modifier.fillMaxWidth().height(52.dp)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(if (enabled) c.inkBrush() else c.insetBrush())
             .flymeClickable(text, enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 15.sp, lineHeight = 20.sp,
+            text, style = FlymeType.body,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) c.onInk else c.ink3,
         )
@@ -545,7 +552,7 @@ private fun SecondaryPillButton(
     val c = LocalFlyme.current
     Row(
         modifier.height(52.dp)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(c.insetBrush())
             .flymeClickable(text, enabled = enabled) { onClick() },
         verticalAlignment = Alignment.CenterVertically,
@@ -554,7 +561,7 @@ private fun SecondaryPillButton(
         Icon(icon, null, tint = c.ink, modifier = Modifier.size(19.dp))
         Spacer(Modifier.width(7.dp))
         Text(
-            text, fontSize = 15.sp, lineHeight = 20.sp,
+            text, style = FlymeType.body,
             fontWeight = FontWeight.SemiBold, color = c.ink,
         )
     }

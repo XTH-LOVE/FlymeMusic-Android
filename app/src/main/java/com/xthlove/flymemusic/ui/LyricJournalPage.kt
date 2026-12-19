@@ -139,7 +139,7 @@ fun LyricJournalPage(vm: AppViewModel) {
             SubPageHeader(vm, "歌词手账")
             Text(
                 "把打动你的那一句歌词，贴进手账里。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -170,7 +170,7 @@ fun LyricJournalPage(vm: AppViewModel) {
                                 val collected = store.isCollected(track.key, line.text)
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(FlymeTokens.radiusCover))
                                         .background(if (collected) c.inset else Color.Transparent)
                                         .combinedClickable(
                                             onClick = { vm.player.seekTo(line.timeMs) },
@@ -188,12 +188,12 @@ fun LyricJournalPage(vm: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        line.text, fontSize = 15.sp, lineHeight = 20.sp,
+                                        line.text, style = FlymeType.body,
                                         color = c.ink, modifier = Modifier.weight(1f),
                                     )
                                     Text(
                                         if (collected) "已收藏" else formatDuration(line.timeMs),
-                                        fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                        style = FlymeType.micro, color = c.ink3,
                                     )
                                 }
                             }
@@ -213,7 +213,7 @@ fun LyricJournalPage(vm: AppViewModel) {
                 FlymeCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(20.dp)) {
                         Text(
-                            "手账还是空的", fontSize = 16.sp, lineHeight = 21.sp,
+                            "手账还是空的", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -229,14 +229,14 @@ fun LyricJournalPage(vm: AppViewModel) {
                     JOURNAL_STYLES.forEach { style ->
                         val isSel = selected.styleId == style.id
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(
                                     if (style.id == "cover") palette.bgMid else style.paper,
                                 )
                                 .border(
                                     if (isSel) 2.dp else 0.5.dp,
                                     if (isSel) c.ink else c.hairline,
-                                    RoundedCornerShape(999.dp),
+                                    RoundedCornerShape(FlymeTokens.radiusChip),
                                 )
                                 .flymeClickable(
                                     "纸面样式 ${style.label}",
@@ -247,7 +247,7 @@ fun LyricJournalPage(vm: AppViewModel) {
                                 .padding(horizontal = 13.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                style.label, fontSize = 13.sp, lineHeight = 17.sp,
+                                style.label, style = FlymeType.caption,
                                 color = if (style.id == "night") Color.White else c.ink,
                             )
                         }
@@ -272,13 +272,13 @@ fun LyricJournalPage(vm: AppViewModel) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Box(
-                    Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+                    Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
                         .flymeClickable("给这一句写批注") { editingNote = selected }
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                 ) {
                     Text(
                         if (selected.note.isBlank()) "写一句批注" else "改批注",
-                        fontSize = 14.sp, lineHeight = 18.sp, color = c.ink,
+                        style = FlymeType.caption, color = c.ink,
                     )
                 }
 
@@ -302,18 +302,18 @@ fun LyricJournalPage(vm: AppViewModel) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    entry.line, fontSize = 15.sp, lineHeight = 20.sp,
+                                    entry.line, style = FlymeType.body,
                                     color = c.ink, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "《${entry.trackName}》· ${entry.artist}",
-                                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                    style = FlymeType.micro, color = c.ink3,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (entry.id == selected.id) {
-                                Text("●", fontSize = 10.sp, color = c.ink)
+                                Text("●", style = FlymeType.micro, color = c.ink)
                             }
                         }
                     }
@@ -356,7 +356,7 @@ private fun JournalActionButton(
     val c = LocalFlyme.current
     Row(
         modifier.height(48.dp)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(c.inset)
             .flymeClickable(label, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -364,7 +364,7 @@ private fun JournalActionButton(
     ) {
         Icon(icon, null, tint = c.ink, modifier = Modifier.width(20.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 14.sp, lineHeight = 18.sp, color = c.ink)
+        Text(label, style = FlymeType.caption, color = c.ink)
     }
 }
 
@@ -373,20 +373,20 @@ private fun JournalActionButton(
 fun JournalCardPreview(entry: JournalEntry, style: JournalStyle) {
     Box(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(FlymeTokens.radiusCard))
             .background(style.paper)
-            .border(0.5.dp, style.ink.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+            .border(0.5.dp, style.ink.copy(alpha = 0.12f), RoundedCornerShape(FlymeTokens.radiusCard))
             .padding(horizontal = 28.dp, vertical = 30.dp),
     ) {
         Column {
             Box(
                 Modifier.width(44.dp).height(4.dp)
-                    .clip(RoundedCornerShape(999.dp)).background(style.accent),
+                    .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(style.accent),
             )
             Spacer(Modifier.height(22.dp))
             Text(
                 "“${entry.line}”",
-                fontSize = 26.sp, lineHeight = 38.sp,
+                style = FlymeType.stat,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Serif,
                 color = style.ink,
@@ -394,27 +394,27 @@ fun JournalCardPreview(entry: JournalEntry, style: JournalStyle) {
             if (entry.translation.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    entry.translation, fontSize = 15.sp, lineHeight = 21.sp,
+                    entry.translation, style = FlymeType.body,
                     color = style.ink.copy(alpha = 0.65f),
                 )
             }
             if (entry.note.isNotBlank()) {
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "✎ ${entry.note}", fontSize = 14.sp, lineHeight = 20.sp,
+                    "✎ ${entry.note}", style = FlymeType.caption,
                     color = style.accent,
                 )
             }
             Spacer(Modifier.height(26.dp))
             Text(
                 "《${entry.trackName}》· ${entry.artist}",
-                fontSize = 14.sp, lineHeight = 19.sp,
+                style = FlymeType.caption,
                 color = style.ink.copy(alpha = 0.75f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 journalDate(entry.createdAt) + " · Flyme Music 歌词手账",
-                fontSize = 12.sp, lineHeight = 16.sp,
+                style = FlymeType.micro,
                 color = style.ink.copy(alpha = 0.5f),
             )
         }
@@ -538,7 +538,7 @@ fun renderJournalBitmap(entry: JournalEntry, style: JournalStyle): Bitmap {
 }
 
 /**
- * 播放页/歌词页入口 chip（待协调者接入）：点按进手账页；
+ * 播放页「更多」面板入口 chip：点按进手账页；
  * 歌词行长按收藏请接 [collectLyricLine] 到 LyricsView 的
  * combinedClickable(onLongClick = { collectLyricLine(vm, track, line, coverUrl) })。
  */
@@ -546,15 +546,15 @@ fun renderJournalBitmap(entry: JournalEntry, style: JournalStyle): Bitmap {
 fun LyricJournalEntryChip(vm: AppViewModel, onBeforeNavigate: () -> Unit = {}) {
     val c = LocalFlyme.current
     Box(
-        Modifier.clip(RoundedCornerShape(999.dp))
+        Modifier.minTouchTarget().clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(c.inset)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(999.dp))
+            .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusChip))
             .flymeClickable("歌词手账") {
                 onBeforeNavigate()
                 vm.navigate(CreativeLyricJournal)
             }
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Text("手账", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink)
+        Text("手账", style = FlymeType.caption, color = c.ink)
     }
 }

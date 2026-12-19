@@ -30,13 +30,18 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +60,14 @@ import com.xthlove.flymemusic.data.focusMusicStyle
 import com.xthlove.flymemusic.data.focusPauseOnBreak
 import com.xthlove.flymemusic.data.focusStats
 import com.xthlove.flymemusic.data.focusTargetCycles
+import com.xthlove.flymemusic.data.ambientMode
+import com.xthlove.flymemusic.data.ambientVolume
+import com.xthlove.flymemusic.data.focusNoiseMode
+import com.xthlove.flymemusic.data.focusNoiseVolume
+import com.xthlove.flymemusic.data.focusPlaylistId
 import com.xthlove.flymemusic.data.focusWorkMin
+import com.xthlove.flymemusic.player.AmbientMixer
+import com.xthlove.flymemusic.player.AmbientMode
 import com.xthlove.flymemusic.player.PlayMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,9 +84,10 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * 40. 专注模式番茄钟 + 纯音乐：25/5 可调、轮次目标、专注期自动
- * 播真实纯音乐/轻音乐（音源搜索，不是合成音）、阶段结束提示音 +
- * 震动、专注记录本地统计。
+ * 40. 专注模式番茄钟 + 纯音乐/白噪音：25/5 可调、轮次目标、专注期
+ * 自动播真实纯音乐（音源搜索）或自选歌单/收藏，可叠加本地合成
+ * 白噪音/粉红/棕噪音/雨声等（AmbientMixer，无音频素材）、阶段结束
+ * 提示音 + 震动、专注记录本地统计。专注结束恢复原环境音设置。
  *
  * 如实限制：
  * - 计时在 App 进程内（[FocusSession] 单例，离开页面不断）；
@@ -82,8 +95,8 @@ import java.util.UUID
  *   精确闹钟，接入需另加，见报告）。
  * - 专注音乐占用播放队列，期间临时切到列表循环，结束/放弃时
  *   恢复原来的播放模式。
- * - 震动需要 VIBRATE 普通权限在清单声明（待接入共享改动）；
- *   未声明时捕获异常并提示，提示音不受影响。
+ * - 震动用 VIBRATE 普通权限（已在 AndroidManifest 声明）；
+ *   极少数 ROM 拦截时捕获异常并提示，提示音不受影响。
  */
 
 private val FOCUS_STYLES = listOf(
@@ -161,7 +174,25 @@ object FocusSession {
             totalSec = totalSec, remainSec = totalSec, musicError = null,
         )
         startTicker(vm)
+        applyNoise(vm)
         ensureMusic(vm)
+    }
+
+    /** 专注白噪音生效：覆盖当前环境音（不写 ambientMode 设置，结束恢复）。 */
+    fun applyNoise(vm: AppViewModel) {
+        val mode = AmbientMode.fromId(vm.store.focusNoiseMode)
+        if (mode == AmbientMode.OFF) {
+            restoreAmbient(vm)
+        } else {
+            AmbientMixer.setMode(mode, vm.store.focusNoiseVolume)
+        }
+    }
+
+    /** 恢复用户原来的环境音设置。 */
+    fun restoreAmbient(vm: AppViewModel) {
+        AmbientMixer.setMode(
+            AmbientMode.fromId(vm.store.ambientMode), vm.store.ambientVolume,
+        )
     }
 
     private fun beginBreak(vm: AppViewModel) {
@@ -172,7 +203,10 @@ object FocusSession {
             phase = Phase.BREAK, paused = false,
             totalSec = totalSec, remainSec = totalSec,
         )
-        if (vm.store.focusPauseOnBreak) vm.player.pause()
+        if (vm.store.focusPauseOnBreak) {
+            vm.player.pause()
+            AmbientMixer.setMode(AmbientMode.OFF, vm.store.focusNoiseVolume)
+        }
         startTicker(vm)
     }
 
@@ -201,6 +235,7 @@ object FocusSession {
         tickerJob?.cancel()
         _state.value = s.copy(paused = true, remainSec = (remainMsWhenPaused + 999) / 1000)
         vm.player.pause()
+        AmbientMixer.setMode(AmbientMode.OFF, vm.store.focusNoiseVolume)
     }
 
     fun resume(vm: AppViewModel) {
@@ -213,7 +248,10 @@ object FocusSession {
         endAtMs = System.currentTimeMillis() + remainMsWhenPaused
         _state.value = s.copy(paused = false)
         startTicker(vm)
-        if (s.phase == Phase.FOCUS) ensureMusic(vm)
+        if (s.phase == Phase.FOCUS) {
+            applyNoise(vm)
+            ensureMusic(vm)
+        }
     }
 
     /** 跳过当前阶段（专注跳过按未完成记录真实时长）。 */
@@ -230,6 +268,7 @@ object FocusSession {
         tickerJob?.cancel()
         musicJob?.cancel()
         vm.player.pause()
+        restoreAmbient(vm)
         restorePlayMode(vm)
         focusStartedAt = 0L
         _state.value = State(
@@ -250,6 +289,7 @@ object FocusSession {
                 if (s.cycle >= s.targetCycles) {
                     tickerJob?.cancel()
                     vm.player.pause()
+                    restoreAmbient(vm)
                     restorePlayMode(vm)
                     focusStartedAt = 0L
                     _state.value = s.copy(
@@ -307,6 +347,39 @@ object FocusSession {
     }
 
     private fun ensureMusic(vm: AppViewModel) {
+        // 专注歌单来源：自选歌单/收藏优先；歌单为空或已删则回落风格搜索
+        val playlistId = vm.store.focusPlaylistId
+        if (playlistId.isNotBlank()) {
+            val picked = if (playlistId == "favorites") {
+                vm.store.favorites.value
+            } else {
+                vm.store.userPlaylists.value
+                    .firstOrNull { it.id == playlistId }?.tracks ?: emptyList()
+            }
+            if (picked.isNotEmpty()) {
+                val cacheKey = "playlist:$playlistId:${picked.size}:" +
+                    (picked.firstOrNull()?.key ?: "")
+                if (focusTracks.isEmpty() || loadedStyle != cacheKey) {
+                    focusTracks = picked
+                    loadedStyle = cacheKey
+                    _state.value = _state.value.copy(
+                        musicLoading = false, musicError = null,
+                        tracksCount = picked.size,
+                    )
+                }
+                val currentKey = vm.player.state.value.current?.key
+                if (currentKey != null && focusTracks.any { it.key == currentKey }) {
+                    if (!vm.player.state.value.isPlaying) vm.player.togglePlay()
+                } else {
+                    vm.player.setPlayMode(PlayMode.REPEAT_ALL)
+                    vm.player.playQueue(focusTracks, 0)
+                }
+                return
+            }
+            _state.value = _state.value.copy(
+                musicError = "选的专注歌单是空的或已删除，这轮改用风格搜索纯音乐",
+            )
+        }
         val style = _state.value.musicStyle
         if (focusTracks.isNotEmpty() && loadedStyle == style) {
             // 已有队列：当前曲在专注队列里就续播，否则重播队列
@@ -363,7 +436,7 @@ object FocusSession {
         previousPlayMode = null
     }
 
-    /** 阶段结束提示：提示音（ToneGenerator）+ 震动（需 VIBRATE 权限声明）。 */
+    /** 阶段结束提示：提示音（ToneGenerator）+ 震动（VIBRATE 已在清单声明）。 */
     private fun alert(vm: AppViewModel) {
         val context: Application = vm.getApplication()
         if (vm.store.focusEndSound) {
@@ -398,7 +471,7 @@ object FocusSession {
             } catch (_: SecurityException) {
                 if (!vibrateWarned) {
                     vibrateWarned = true
-                    vm.toast("震动需要 VIBRATE 权限声明（待接入），提示音已响")
+                    vm.toast("震动被系统拦截，提示音已响")
                 }
             } catch (_: Exception) {
                 // 震动失败不影响计时
@@ -425,6 +498,26 @@ fun FocusModePage(vm: AppViewModel) {
     val pauseOnBreak = remember(settingsVer) { vm.store.focusPauseOnBreak }
     val endSound = remember(settingsVer) { vm.store.focusEndSound }
     val endVibrate = remember(settingsVer) { vm.store.focusEndVibrate }
+    val noiseMode = remember(settingsVer) {
+        AmbientMode.fromId(vm.store.focusNoiseMode)
+    }
+    var noiseVolume by remember(settingsVer) {
+        mutableFloatStateOf(vm.store.focusNoiseVolume)
+    }
+    val focusPlaylistId = remember(settingsVer) { vm.store.focusPlaylistId }
+    val userPlaylists by vm.store.userPlaylists.collectAsState()
+    val favorites by vm.store.favorites.collectAsState()
+    var auditioning by remember { mutableStateOf(false) }
+    // 试听离开页面即停（专注进行中由 FocusSession 接管，不在此停）
+    DisposableEffect(Unit) {
+        onDispose {
+            if (auditioning && FocusSession.state.value.phase !=
+                FocusSession.Phase.FOCUS
+            ) {
+                FocusSession.restoreAmbient(vm)
+            }
+        }
+    }
 
     val running = state.phase == FocusSession.Phase.FOCUS ||
         state.phase == FocusSession.Phase.BREAK
@@ -442,8 +535,8 @@ fun FocusModePage(vm: AppViewModel) {
         item {
             SubPageHeader(vm, "专注模式")
             Text(
-                "番茄钟配纯音乐：专注时自动播，休息时停下来。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                "番茄钟配纯音乐/自选歌单，可叠加白噪音：专注时自动播，休息时停下来。",
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -465,7 +558,7 @@ fun FocusModePage(vm: AppViewModel) {
                         } else {
                             ""
                         },
-                        fontSize = 15.sp, lineHeight = 19.sp,
+                        style = FlymeType.body,
                         fontWeight = FontWeight.SemiBold,
                         color = if (state.phase == FocusSession.Phase.BREAK) {
                             c.emerald
@@ -488,11 +581,11 @@ fun FocusModePage(vm: AppViewModel) {
                     Spacer(Modifier.height(12.dp))
                     Box(
                         Modifier.fillMaxWidth().height(8.dp)
-                            .clip(RoundedCornerShape(999.dp)).background(c.inset),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset),
                     ) {
                         Box(
                             Modifier.fillMaxWidth(progress.coerceIn(0f, 1f))
-                                .height(8.dp).clip(RoundedCornerShape(999.dp))
+                                .height(8.dp).clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(
                                     if (state.phase == FocusSession.Phase.BREAK) {
                                         c.emerald
@@ -507,17 +600,17 @@ fun FocusModePage(vm: AppViewModel) {
                         state.musicLoading -> Row(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(
+                            FlymeLoadingIndicator(
                                 color = c.ink, modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "正在搜纯音乐…", fontSize = 13.sp, color = c.ink2,
+                                "正在搜纯音乐…", style = FlymeType.caption, color = c.ink2,
                             )
                         }
                         state.musicError != null -> Text(
                             state.musicError!!,
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.warn,
+                            style = FlymeType.caption, color = c.warn,
                         )
                         running && state.phase == FocusSession.Phase.FOCUS ->
                             SceneNote(
@@ -600,6 +693,95 @@ fun FocusModePage(vm: AppViewModel) {
                                 .coerceAtLeast(0),
                         ) { vm.store.focusMusicStyle = FOCUS_STYLES[it].first }
                         Spacer(Modifier.height(14.dp))
+                        SceneCardTitle("专注歌单")
+                        Spacer(Modifier.height(10.dp))
+                        val playlistOptions = listOf(
+                            "" to "按风格搜索",
+                            "favorites" to "我的收藏 (${favorites.size})",
+                        ) + userPlaylists.map { it.id to "${it.name} (${it.tracks.size})" }
+                        SceneChips(
+                            playlistOptions.map { it.second },
+                            playlistOptions.indexOfFirst { it.first == focusPlaylistId }
+                                .coerceAtLeast(0),
+                        ) { vm.store.focusPlaylistId = playlistOptions[it].first }
+                        Spacer(Modifier.height(8.dp))
+                        SceneNote(
+                            "选了歌单/收藏就循环播它；歌单为空或被删时自动回落" +
+                                "上面的风格搜索，并在页内提示。",
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        SceneCardTitle("白噪音 / 环境音")
+                        Spacer(Modifier.height(10.dp))
+                        SceneChips(
+                            AmbientMode.entries.map { it.label },
+                            noiseMode.ordinal,
+                        ) { i ->
+                            val mode = AmbientMode.entries[i]
+                            vm.store.focusNoiseMode = mode.id
+                            if (state.phase == FocusSession.Phase.FOCUS &&
+                                !state.paused
+                            ) {
+                                FocusSession.applyNoise(vm)
+                            } else if (auditioning) {
+                                AmbientMixer.setMode(mode, noiseVolume)
+                            }
+                        }
+                        if (noiseMode != AmbientMode.OFF) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "音量", style = FlymeType.caption, color = c.ink2,
+                                    modifier = Modifier.width(44.dp),
+                                )
+                                Slider(
+                                    value = noiseVolume,
+                                    modifier = Modifier.weight(1f)
+                                        .a11ySlider(
+                                            "白噪音音量",
+                                            "${(noiseVolume * 100).toInt()}%",
+                                        ),
+                                    onValueChange = {
+                                        noiseVolume = it
+                                        AmbientMixer.setVolume(it)
+                                    },
+                                    onValueChangeFinished = {
+                                        vm.store.focusNoiseVolume = noiseVolume
+                                    },
+                                    valueRange = 0f..1f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = c.ink,
+                                        activeTrackColor = c.ink,
+                                        inactiveTrackColor = c.inset,
+                                    ),
+                                )
+                                Text(
+                                    "${(noiseVolume * 100).toInt()}%",
+                                    style = FlymeType.caption, color = c.ink2,
+                                    modifier = Modifier.width(44.dp),
+                                )
+                            }
+                            SceneActionChip(
+                                if (auditioning) Icons.Outlined.Pause
+                                else Icons.Outlined.PlayArrow,
+                                if (auditioning) "停止试听" else "试听",
+                            ) {
+                                auditioning = !auditioning
+                                if (auditioning) {
+                                    AmbientMixer.setMode(noiseMode, noiseVolume)
+                                } else {
+                                    FocusSession.restoreAmbient(vm)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SceneNote(
+                            "白噪音/粉红/棕噪音/雨声/海浪/咖啡馆均为本地实时合成" +
+                                "（无音频素材），与专注音乐叠加；专注结束或放弃时" +
+                                "恢复你原来的环境音设置，休息暂停时噪音一并暂停。",
+                        )
+                        Spacer(Modifier.height(14.dp))
                         FocusSwitchRow(
                             "休息后自动下一轮", autoNext,
                         ) { vm.store.focusAutoNext = it }
@@ -613,7 +795,7 @@ fun FocusModePage(vm: AppViewModel) {
                             "阶段结束震动", endVibrate,
                         ) { vm.store.focusEndVibrate = it }
                         SceneNote(
-                            "震动需要 VIBRATE 权限在清单声明（待接入）；未声明时只响提示音并提示一次。",
+                            "阶段结束时震动提醒（权限已声明，无需额外授权）；个别 ROM 拦截时只响提示音。",
                         )
                     }
                 }
@@ -642,7 +824,7 @@ fun FocusModePage(vm: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "还没有记录，完成第一段专注后会出现在这里。",
-                            fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     } else {
                         Spacer(Modifier.height(10.dp))
@@ -653,13 +835,13 @@ fun FocusModePage(vm: AppViewModel) {
                             ) {
                                 Text(
                                     focusDateText(r.startedAt),
-                                    fontSize = 13.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
                                     "${r.actualSec / 60} 分钟" +
                                         if (r.completed) " · 完成" else " · 提前结束",
-                                    fontSize = 13.sp,
+                                    style = FlymeType.caption,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (r.completed) c.emerald else c.ink2,
                                 )
@@ -686,13 +868,13 @@ private fun FocusStepper(label: String, value: String, onDelta: (Int) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            label, fontSize = 15.sp, lineHeight = 19.sp, color = c.ink,
+            label, style = FlymeType.body, color = c.ink,
             modifier = Modifier.weight(1f),
         )
         SceneActionChip(Icons.Outlined.Remove, "减少") { onDelta(-1) }
         Spacer(Modifier.width(10.dp))
         Text(
-            value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.ink,
+            value, style = FlymeType.body, fontWeight = FontWeight.SemiBold, color = c.ink,
         )
         Spacer(Modifier.width(10.dp))
         SceneActionChip(Icons.Outlined.Add, "增加") { onDelta(1) }
@@ -707,10 +889,11 @@ private fun FocusSwitchRow(label: String, checked: Boolean, onChange: (Boolean) 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            label, fontSize = 15.sp, lineHeight = 19.sp, color = c.ink,
+            label, style = FlymeType.body, color = c.ink,
             modifier = Modifier.weight(1f),
         )
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange,
+            modifier = Modifier.a11ySwitch(label, checked))
     }
 }
 
@@ -718,14 +901,14 @@ private fun FocusSwitchRow(label: String, checked: Boolean, onChange: (Boolean) 
 private fun FocusStatBox(label: String, value: String, modifier: Modifier = Modifier) {
     val c = LocalFlyme.current
     Box(
-        modifier.clip(RoundedCornerShape(16.dp)).background(c.inset)
+        modifier.clip(RoundedCornerShape(FlymeTokens.radiusInner)).background(c.inset)
             .padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
         Column {
-            Text(label, fontSize = 12.sp, color = c.ink3)
+            Text(label, style = FlymeType.micro, color = c.ink3)
             Spacer(Modifier.height(4.dp))
             Text(
-                value, fontSize = 17.sp, lineHeight = 21.sp,
+                value, style = FlymeType.cardTitle,
                 fontWeight = FontWeight.Bold, color = c.ink,
             )
         }

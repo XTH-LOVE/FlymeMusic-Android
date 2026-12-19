@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,18 +12,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.Thunderstorm
 import androidx.compose.material.icons.outlined.Umbrella
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +43,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.xthlove.flymemusic.data.WeatherApi
 import com.xthlove.flymemusic.data.WeatherNow
@@ -63,6 +64,8 @@ fun HomeWeatherCard(vm: AppViewModel) {
     var loading by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
+    // 首点先说明用途，不直接弹系统定位权限；说明里再选定位/手动选城市
+    var showExplain by remember { mutableStateOf(false) }
 
     fun persist(w: WeatherNow) {
         vm.store.putString("weatherCityLabel", w.placeLabel)
@@ -122,17 +125,11 @@ fun HomeWeatherCard(vm: AppViewModel) {
     fun requestLocate() {
         val granted = ContextCompat.checkSelfPermission(
             context, Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(
-                context, Manifest.permission.ACCESS_FINE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
+        ) == PackageManager.PERMISSION_GRANTED
         scope.launch {
             if (vm.confirmSystemFirstUse(SystemGates.LOCATION, granted)) {
                 if (granted) locate() else permissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                    ),
+                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION),
                 )
             } else {
                 hint = "已拒绝定位，点这里手动选城市"
@@ -154,7 +151,7 @@ fun HomeWeatherCard(vm: AppViewModel) {
                     vm.toast("天气电台开播：${w.placeLabel} ${w.condition}")
                 }
             } catch (e: Exception) {
-                hint = e.message ?: "生成队列失败"
+                hint = humanizeUserMessage(e.message, "生成队列失败，稍后再试")
             } finally {
                 generating = false
             }
@@ -189,7 +186,9 @@ fun HomeWeatherCard(vm: AppViewModel) {
     }
 
     val w = weather
-    FlymeCard(Modifier.fillMaxWidth(), radius = 24) {
+    // 精致横条（首页减负）：温度+一句话+小图标，高度约 56dp 把首屏还给歌曲；
+    // 点横条按天气开播，右侧小钮进天气电台详情页。
+    FlymeCard(Modifier.fillMaxWidth(), radius = 22) {
         Row(
             Modifier.fillMaxWidth()
                 .flymeClickable(
@@ -199,63 +198,75 @@ fun HomeWeatherCard(vm: AppViewModel) {
                         hint != null && hint!!.contains("手动") -> "手动选城市"
                         else -> "获取天气并开播"
                     },
+                    mergeDescendants = false,
                 ) {
                     when {
                         generating || loading -> Unit
                         w != null -> playWeatherQueue(w)
                         hint != null && hint!!.contains("手动") ->
                             vm.navigate(CreativeWeatherRadio)
-                        else -> requestLocate()
+                        // 首点只展开说明，不直接弹权限窗
+                        else -> showExplain = !showExplain
                     }
                 }
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(
+                    horizontal = FlymeTokens.stripPaddingH,
+                    vertical = FlymeTokens.stripPaddingV,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(52.dp).clip(RoundedCornerShape(16.dp))
+                Modifier.size(36.dp).clip(RoundedCornerShape(FlymeTokens.radiusInner - 6.dp))
                     .background(c.inset),
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading || generating) {
-                    CircularProgressIndicator(
-                        Modifier.size(20.dp), color = c.ink2, strokeWidth = 2.dp,
+                    FlymeLoadingIndicator(
+                        Modifier.size(16.dp), color = c.ink2, strokeWidth = 2.dp,
                     )
                 } else {
                     Icon(
                         weatherIcon(w), null, tint = c.ink,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
-                        w != null -> "${w.placeLabel} · ${w.condition} " +
-                            "${"%.0f".format(w.tempC)}°"
+                        w != null -> "${w.placeLabel} ${"%.0f".format(w.tempC)}° · ${w.condition}"
                         loading -> "正在看你那边的天气…"
                         else -> "天气电台"
                     },
-                    fontSize = 17.sp, lineHeight = 23.sp,
-                    fontWeight = FontWeight.SemiBold, color = c.ink,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = FlymeType.body, fontWeight = FontWeight.SemiBold,
+                    color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(3.dp))
                 Text(
                     hint ?: when {
                         generating -> "正在按天气给你配歌…"
                         w != null -> weatherSceneLine(w)
                         else -> "点一下，按你那边的天气配歌开播"
                     },
-                    fontSize = 14.sp, lineHeight = 19.sp,
+                    style = FlymeType.caption,
                     color = if (hint != null) c.warn else c.ink2,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))
-            // 播放三角小圆钮（整卡可点，这里是视觉锚点）
+            // 详情入口：进天气电台页选城市/看详情
             Box(
-                Modifier.size(40.dp)
+                Modifier.size(48.dp)
+                    .flymeClickable("天气电台详情") {
+                        vm.navigate(CreativeWeatherRadio)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.ChevronRight, null, tint = c.ink3, modifier = Modifier.size(20.dp))
+            }
+            // 播放三角小圆钮（整条可点，这里是视觉锚点）
+            Box(
+                Modifier.size(34.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(c.ink),
                 contentAlignment = Alignment.Center,
@@ -263,8 +274,68 @@ fun HomeWeatherCard(vm: AppViewModel) {
                 FineIcon(
                     FineGlyph.Play,
                     if (c.dark) Color(0xFF111114) else Color.White,
-                    Modifier.size(18.dp),
+                    Modifier.size(15.dp),
                 )
+            }
+        }
+        AnimatedVisibility(visible = showExplain && w == null) {
+            Column(
+                Modifier.fillMaxWidth().padding(
+                    start = FlymeTokens.stripPaddingH,
+                    end = FlymeTokens.stripPaddingH,
+                    bottom = 12.dp,
+                ),
+            ) {
+                Text(
+                    "天气电台会用你的大致位置查当地天气，再按天气配歌。" +
+                        "只取粗略位置、只查天气，不记录轨迹；" +
+                        "不想给定位也可以手动选城市，效果一样。",
+                    style = FlymeType.caption, color = c.ink2,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier.heightIn(min = 48.dp)
+                            .flymeClickable("使用大致位置查天气") {
+                                showExplain = false
+                                requestLocate()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                .background(c.inkBrush())
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                "使用大致位置", style = FlymeType.label,
+                                fontWeight = FontWeight.SemiBold, color = c.onInk,
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.heightIn(min = 48.dp)
+                            .flymeClickable("手动选城市") {
+                                showExplain = false
+                                vm.navigate(CreativeWeatherRadio)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                .background(c.insetBrush())
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                "手动选城市", style = FlymeType.label,
+                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                            )
+                        }
+                    }
+                    if (hint?.contains("没给定位") == true) {
+                        PermissionSettingsButton("去系统设置")
+                    }
+                }
             }
         }
     }

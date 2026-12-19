@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Wallpaper
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -85,9 +84,9 @@ import kotlin.math.max
  * 可保存到相册、分享，或经 WallpaperManager 一键设为桌面/锁屏壁纸。
  *
  * 权限与裁剪限制（如实）：
- * - 直设壁纸需要普通权限 SET_WALLPAPER 在 AndroidManifest 声明
- *   （待接入的共享改动，见报告）；未声明时 setBitmap 抛
- *   SecurityException，本页捕获后提示，并提供「系统裁剪设置」
+ * - 直设壁纸用普通权限 SET_WALLPAPER（已在 AndroidManifest 声明）；
+ *   个别 ROM 仍可能抛 SecurityException，本页捕获后提示，
+ *   并提供「系统裁剪设置」
  *   兜底（ACTION_CROP_AND_SET_WALLPAPER，不需要该权限，
  *   但个别 ROM 没有处理该 Intent 的应用时会失败）。
  * - 锁屏单独设置走 FLAG_LOCK（API 24+，本工程 minSdk 26）；
@@ -112,7 +111,7 @@ fun LyricWallpaperPage(vm: AppViewModel) {
             SubPageHeader(vm, "歌词壁纸")
             Text(
                 "把正在听的这句歌词做成壁纸，颜色跟着封面走。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             LyricWallpaperContent(vm)
@@ -120,7 +119,7 @@ fun LyricWallpaperPage(vm: AppViewModel) {
     }
 }
 
-/** 播放页「更多」里可直接弹的版本（待接入，见报告）。 */
+/** 播放页「更多」里直接弹的版本（已接入 PlayerPage 更多面板）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LyricWallpaperSheet(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -131,7 +130,7 @@ fun LyricWallpaperSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                "歌词壁纸", fontSize = 20.sp, lineHeight = 26.sp,
+                "歌词壁纸", style = FlymeType.sheetTitle,
                 fontWeight = FontWeight.Bold, color = c.ink,
             )
             Spacer(Modifier.height(14.dp))
@@ -240,7 +239,7 @@ private fun LyricWallpaperInner(vm: AppViewModel, track: Track) {
             vm.toast(
                 when (result) {
                     null -> "已设为${label}壁纸"
-                    "permission" -> "直设需要 SET_WALLPAPER 权限声明（待接入），先用下方「系统裁剪设置」"
+                    "permission" -> "直设被系统拦截，先用下方「系统裁剪设置」"
                     else -> "设置${label}壁纸失败：$result"
                 },
             )
@@ -260,10 +259,10 @@ private fun LyricWallpaperInner(vm: AppViewModel, track: Track) {
                     contentDescription = "歌词壁纸预览：《${track.name}》",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.heightIn(max = 520.dp)
-                        .clip(RoundedCornerShape(20.dp)),
+                        .clip(RoundedCornerShape(FlymeTokens.radiusInner)),
                 )
             } else {
-                CircularProgressIndicator(
+                FlymeLoadingIndicator(
                     Modifier.size(28.dp), color = c.ink, strokeWidth = 2.5.dp,
                 )
             }
@@ -302,7 +301,7 @@ private fun LyricWallpaperInner(vm: AppViewModel, track: Track) {
                 Spacer(Modifier.width(10.dp))
                 Text(
                     line?.text?.ifBlank { "···" } ?: "",
-                    fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
@@ -375,8 +374,8 @@ private fun LyricWallpaperInner(vm: AppViewModel, track: Track) {
         }
         Spacer(Modifier.height(14.dp))
         SceneNote(
-            "直设壁纸需要 SET_WALLPAPER 普通权限在清单里声明（待接入共享改动）；" +
-                "未声明时会提示并可改用「系统裁剪设置」（不需要该权限，个别 ROM 可能没有这个界面）。" +
+            "点「设为壁纸」直接生效（权限已声明，无需额外授权）；" +
+                "个别 ROM 拦截时可改用「系统裁剪设置」（个别 ROM 可能没有这个界面）。" +
                 "锁屏单独设置部分 ROM 不支持，可能同时改桌面或被忽略。" +
                 "系统仍可能居中裁剪或滚动壁纸，歌词已避开顶部与边缘。",
         )

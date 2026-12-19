@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -160,7 +159,7 @@ fun LyricContinuePage(vm: AppViewModel) {
             SubPageHeader(vm, "AI 续写歌词")
             Text(
                 "顺着正在播的歌的真实歌词，续写一段新的。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -184,17 +183,17 @@ fun LyricContinuePage(vm: AppViewModel) {
                         Spacer(Modifier.size(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                track.name, fontSize = 17.sp, lineHeight = 22.sp,
+                                track.name, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 maxLines = 1,
                             )
                             Text(
-                                track.artistText, fontSize = 13.sp, lineHeight = 17.sp,
+                                track.artistText, style = FlymeType.caption,
                                 color = c.ink2, maxLines = 1,
                             )
                             Text(
                                 "模型状态：$connState",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                style = FlymeType.micro, color = c.ink3,
                             )
                         }
                     }
@@ -229,13 +228,13 @@ fun LyricContinuePage(vm: AppViewModel) {
                         Column(Modifier.padding(16.dp)) {
                             Text(
                                 "原词尾段（续写依据）",
-                                fontSize = 15.sp, lineHeight = 19.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                             Spacer(Modifier.height(8.dp))
                             vocal.takeLast(4).forEach { line ->
                                 Text(
-                                    line.text, fontSize = 14.sp, lineHeight = 20.sp,
+                                    line.text, style = FlymeType.caption,
                                     color = c.ink2,
                                 )
                             }
@@ -243,14 +242,14 @@ fun LyricContinuePage(vm: AppViewModel) {
                             Text(
                                 "共 ${vocal.size} 句歌词，续写时把最后 " +
                                     "${minOf(28, vocal.size)} 句发给模型作上下文。",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                style = FlymeType.micro, color = c.ink3,
                             )
                         }
                     }
                     Spacer(Modifier.height(14.dp))
 
                     Text(
-                        "续写风格", fontSize = 16.sp, lineHeight = 20.sp,
+                        "续写风格", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -261,7 +260,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                         styles.forEachIndexed { i, label ->
                             val active = i == styleIdx
                             Box(
-                                Modifier.clip(RoundedCornerShape(999.dp))
+                                Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                     .background(if (active) c.ink else c.inset)
                                     .flymeClickable(label, selected = active) {
                                         styleIdx = i
@@ -269,7 +268,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                                     .padding(horizontal = 16.dp, vertical = 9.dp),
                             ) {
                                 Text(
-                                    label, fontSize = 14.sp, lineHeight = 18.sp,
+                                    label, style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (active) c.onInk else c.ink2,
                                 )
@@ -278,7 +277,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        "续写行数", fontSize = 16.sp, lineHeight = 20.sp,
+                        "续写行数", style = FlymeType.cardTitle,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -300,7 +299,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center,
-                        ) { CircularProgressIndicator(color = c.ink) }
+                        ) { FlymeLoadingIndicator(color = c.ink) }
                     }
 
                     error?.let { err ->
@@ -309,14 +308,14 @@ fun LyricContinuePage(vm: AppViewModel) {
                             Column(Modifier.padding(16.dp)) {
                                 Text(
                                     "续写没成功：$err",
-                                    fontSize = 14.sp, lineHeight = 19.sp, color = c.warn,
+                                    style = FlymeType.caption, color = c.warn,
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     "AI 续写需要已配置的模型。去 AI 助手的模型管理里" +
                                         "填好接口与模型（或确认云端 AI 已开通）再回来，" +
                                         "这里不会拿本地模板冒充续写。",
-                                    fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 InkPillButton("去 AI 助手配置") {
@@ -337,7 +336,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                             Text(
                                 "AI 续写段落（非原歌词）" +
                                     if (modelName.isNotBlank()) " · $modelName" else "",
-                                fontSize = 15.sp, lineHeight = 19.sp,
+                                style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                             )
                         }
@@ -364,7 +363,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                         Spacer(Modifier.height(16.dp))
                         Box(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                                 .background(c.inset),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -379,7 +378,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "续写内容已改，这是上一版海报，重新生成后才能保存/分享新版。",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.warn,
+                                style = FlymeType.micro, color = c.warn,
                             )
                         }
                         Spacer(Modifier.height(14.dp))
@@ -390,7 +389,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                         ) {
                             Box(
                                 Modifier.weight(1f).height(52.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                     .background(c.inset)
                                     .flymeClickable("保存海报到相册", enabled = fresh) {
                                         scope.launch {
@@ -408,13 +407,13 @@ fun LyricContinuePage(vm: AppViewModel) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    "保存到相册", fontSize = 15.sp, lineHeight = 20.sp,
+                                    "保存到相册", style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                             }
                             Box(
                                 Modifier.weight(1f).height(52.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                     .background(c.ink)
                                     .flymeClickable("分享海报", enabled = fresh) {
                                         scope.launch {
@@ -430,7 +429,7 @@ fun LyricContinuePage(vm: AppViewModel) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    "分享", fontSize = 15.sp, lineHeight = 20.sp,
+                                    "分享", style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.onInk,
                                 )
                             }

@@ -131,7 +131,7 @@ fun LyricStudyPage(vm: AppViewModel) {
             } else {
                 Text(
                     "《${track.name}》${track.artistText}",
-                    fontSize = 17.sp, lineHeight = 22.sp,
+                    style = FlymeType.cardTitle,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -222,12 +222,12 @@ fun LyricStudyPage(vm: AppViewModel) {
                     ) {
                         Text(
                             "共 ${words.size} 个生词",
-                            fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             "清空",
-                            fontSize = 14.sp, lineHeight = 18.sp,
+                            style = FlymeType.body,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                             modifier = Modifier
                                 .flymeClickable("清空生词本") {
@@ -248,21 +248,19 @@ fun LyricStudyPage(vm: AppViewModel) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    w.word, fontSize = 18.sp, lineHeight = 23.sp,
+                                    w.word, style = FlymeType.title,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 if (w.lineText.isNotBlank()) {
                                     Text(
-                                        w.lineText, fontSize = 13.sp,
-                                        lineHeight = 17.sp, color = c.ink2,
+                                        w.lineText, style = FlymeType.caption, color = c.ink2,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (w.translation.isNotBlank()) {
                                     Text(
-                                        w.translation, fontSize = 13.sp,
-                                        lineHeight = 17.sp, color = c.ink3,
+                                        w.translation, style = FlymeType.caption, color = c.ink3,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -270,7 +268,7 @@ fun LyricStudyPage(vm: AppViewModel) {
                                 if (w.trackName.isNotBlank()) {
                                     Text(
                                         "出自《${w.trackName}》",
-                                        fontSize = 12.sp, lineHeight = 16.sp,
+                                        style = FlymeType.micro,
                                         color = c.ink3,
                                     )
                                 }
@@ -311,7 +309,7 @@ private fun LyricStudyRow(
     onPickWord: (String) -> Unit,
 ) {
     val c = LocalFlyme.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(FlymeTokens.radiusInner)
     Column(
         Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(shape)
             .background(if (isCurrent || isSelected) c.inset else c.surface)
@@ -325,30 +323,30 @@ private fun LyricStudyRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 formatDuration(line.timeMs),
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                style = FlymeType.micro, color = c.ink3,
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    line.text, fontSize = 17.sp, lineHeight = 23.sp,
+                    line.text, style = FlymeType.cardTitle,
                     fontWeight = if (isCurrent) FontWeight.Bold
                     else FontWeight.Medium,
                     color = c.ink,
                 )
                 if (line.romaji.isNotBlank()) {
                     Text(
-                        line.romaji, fontSize = 13.sp, lineHeight = 17.sp,
+                        line.romaji, style = FlymeType.caption,
                         color = c.ink3,
                     )
                 }
                 if (line.translation.isNotBlank()) {
                     Text(
-                        line.translation, fontSize = 14.sp, lineHeight = 19.sp,
+                        line.translation, style = FlymeType.caption,
                         color = c.ink2,
                     )
                 } else {
                     Text(
-                        "（本行无翻译）", fontSize = 12.sp, lineHeight = 16.sp,
+                        "（本行无翻译）", style = FlymeType.micro,
                         color = c.ink3,
                     )
                 }
@@ -378,7 +376,7 @@ private fun LyricStudyRow(
                 ) {
                     tokens.forEach { token ->
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.surface)
                                 .flymeClickable("收藏生词 $token") {
                                     onPickWord(token)
@@ -386,7 +384,7 @@ private fun LyricStudyRow(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                token, fontSize = 15.sp, lineHeight = 19.sp,
+                                token, style = FlymeType.body,
                                 color = c.ink,
                             )
                         }
