@@ -4,8 +4,34 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
-<meta name="description" content="Flyme Music for Android 原生版官方介绍：Kotlin + Jetpack Compose + Media3，封面多色取色、逐字歌词、多音源与 AI 音乐管家。">
-<link rel="icon" href="data:,">
+<meta name="description" content="Flyme Music for Android 原生版：Kotlin + Jetpack Compose + Media3 真原生，封面实时取色、逐字歌词、一起听与多音源。正式签名，覆盖更新。">
+<meta name="theme-color" content="#F2F3F5">
+<link rel="canonical" href="https://flyme-music-android.pages.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Flyme Music">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:title" content="Flyme Music for Android · 原生版">
+<meta property="og:description" content="音乐，流动起来。Kotlin + Jetpack Compose + Media3 真原生：封面取色、逐字歌词、一起听。">
+<meta property="og:url" content="https://flyme-music-android.pages.dev/">
+<meta property="og:image" content="https://flyme-music-android.pages.dev/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Flyme Music：音乐，流动起来。">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Flyme Music for Android · 原生版">
+<meta name="twitter:description" content="音乐，流动起来。真原生 Android 音乐播放器：封面取色、逐字歌词、一起听。">
+<meta name="twitter:image" content="https://flyme-music-android.pages.dev/og.jpg">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<script>document.documentElement.classList.add("js");</script>
+<noscript><style>
+  /* 无 JS：内容与下载不依赖脚本，演示控件静默退场 */
+  .reveal,.chat .msg,.chat .playlist{opacity:1!important;transform:none!important}
+  #particleGlobe,#waveCanvas,.progress-line{display:none!important}
+  .queue .q-eq{display:none!important}
+</style></noscript>
 <title>Flyme Music for Android · 原生版</title>
 <style>
 @property --g1{syntax:"<color>";inherits:true;initial-value:#CDEBDC}
@@ -42,7 +68,7 @@ img,svg{display:block}
   border:1px solid rgba(255,255,255,.8);box-shadow:0 16px 44px rgba(28,34,48,.13),inset 0 1px 0 rgba(255,255,255,.95)}
 .nav .progress-line{position:absolute;left:0;bottom:0;height:2.5px;width:0;background:var(--accent);border-radius:99px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em;white-space:nowrap;min-height:44px}
-.brand svg{width:34px;height:34px;flex:none}
+.brand img{width:34px;height:34px;flex:none;border-radius:9px}
 .brand small{margin-left:8px;font-size:11px;font-weight:700;color:var(--faint);letter-spacing:.08em;margin-top:2px}
 .nav-links{display:flex;gap:2px;margin-inline:auto}
 .nav-links a{font-size:14px;font-weight:550;color:var(--ink2);padding:10px 15px;border-radius:999px;min-height:40px;display:flex;align-items:center;transition:background .25s,color .25s}
@@ -210,6 +236,29 @@ body.paused .mini .eq i{animation-play-state:paused;transform:scaleY(.3)}
   .hero-word{top:78px}
 }
 @media(max-width:560px){.chip-float{display:none}.vinyl{right:-46%;opacity:.55}}
+
+#particleGlobe{position:absolute;top:70px;right:-120px;width:min(640px,92vw);height:min(640px,92vw);opacity:.5;pointer-events:none;z-index:0}
+.hero-grid{position:relative;z-index:1}
+@media (prefers-reduced-motion:reduce){#particleGlobe{display:none}}
+@media(max-width:640px){#particleGlobe{top:96px;right:-46vw;width:78vw;height:78vw;opacity:.34}}
+
+/* ---------- 编辑式校准：大字 / 留白 / 空气底 / 墨色 ---------- */
+h1,h2{text-wrap:balance}
+.lede,.hero .sub{text-wrap:pretty}
+section{padding:clamp(96px,12vw,168px) 0}
+.film{padding-top:clamp(64px,8vw,104px)}
+.hero h1{letter-spacing:-.035em}
+h2{letter-spacing:-.032em}
+.pill{letter-spacing:.09em;text-transform:none}
+.release-notes{margin-top:16px;font-size:14px;line-height:1.7;color:#9A9AA3;max-width:560px}
+.release-notes b{color:#C9C9D1;font-weight:700}
+.noscript-note{padding:12px 14px;font-size:13.5px;line-height:1.65;color:var(--titanium)}
+@media(max-width:640px){
+  .pill{font-size:12px;padding:7px 12px;letter-spacing:.04em}
+  section{padding:76px 0}
+  .film{padding-top:56px}
+  .hero{padding-top:118px}
+}
 </style>
 </head>
 <body>
@@ -327,7 +376,7 @@ body.paused .mini .eq i{animation-play-state:paused;transform:scaleY(.3)}
 /* AI 管家 */
 .chat-card{background:var(--card);border:1px solid var(--line);border-radius:36px;box-shadow:var(--shadow);padding:clamp(20px,3vw,30px)}
 .chat-head{display:flex;align-items:center;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
-.chat-head svg{width:42px;height:42px}
+.chat-head img{width:42px;height:42px;border-radius:11px}
 .chat-head b{font-size:16px;display:block}
 .chat-head span{font-size:13px;color:var(--titanium)}
 .chat-head .replay{margin-left:auto;font-size:13px;font-weight:700;padding:10px 16px;border-radius:999px;background:rgba(16,16,19,.06);min-height:40px;transition:background .25s}
@@ -409,6 +458,25 @@ body.paused .mini .eq i{animation-play-state:paused;transform:scaleY(.3)}
 @media(max-width:560px){.bento{grid-template-columns:1fr}.tile.wide{grid-column:span 1}}
 
 /* ---------- 下载 ---------- */
+
+/* ---------- 宣传片 ---------- */
+.film{padding-top:clamp(56px,8vw,96px)}
+.film-head{text-align:center;max-width:720px;margin:0 auto}
+.film-head .lede{margin:18px auto 0}
+.film-frame{margin:clamp(36px,5vw,56px) auto 0;width:min(400px,100%);border-radius:40px;overflow:hidden;
+  background:#101013;box-shadow:var(--shadow);border:1px solid var(--line)}
+.film-frame video{display:block;width:100%;aspect-ratio:9/16;object-fit:cover;background:#101013}
+.film-note{text-align:center;margin-top:18px;font-size:13.5px;color:var(--faint)}
+/* ---------- 0.4.0 大更新 ---------- */
+.theme-row{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-top:clamp(36px,5vw,52px)}
+.theme-chip{border-radius:26px;padding:16px 14px 14px;border:1px solid var(--line);box-shadow:var(--shadow-sm);
+  transition:transform .4s cubic-bezier(.2,.8,.2,1)}
+.theme-chip:hover{transform:translateY(-4px)}
+.theme-chip i{display:block;height:64px;border-radius:16px;margin-bottom:12px}
+.theme-chip b{font-size:14px;display:block;line-height:1.35}
+.theme-chip span{font-size:12px;color:var(--titanium)}
+@media(max-width:880px){.theme-row{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:480px){.theme-row{grid-template-columns:repeat(2,1fr);gap:10px}.theme-chip i{height:52px}}
 .dl{background:#0B0B0E;color:#F5F5F7;overflow:hidden}
 .dl::before{content:"";position:absolute;inset:0;pointer-events:none;
   background:radial-gradient(54% 48% at 90% -4%,rgba(26,158,111,.26),transparent 66%),
@@ -441,7 +509,7 @@ body.paused .mini .eq i{animation-play-state:paused;transform:scaleY(.3)}
 footer{padding:72px 0 48px}
 .foot-top{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;padding-bottom:36px;border-bottom:1px solid var(--line)}
 .foot-brand{display:flex;gap:14px;align-items:center}
-.foot-brand svg{width:48px;height:48px}
+.foot-brand img{width:48px;height:48px;border-radius:13px}
 .foot-brand b{font-size:18px;display:block}
 .foot-brand span{font-size:13px;color:var(--titanium)}
 .foot-links{display:flex;gap:6px;flex-wrap:wrap}
@@ -461,29 +529,11 @@ footer{padding:72px 0 48px}
 <!-- 品牌图标与四张演示封面（内联 SVG 原创绘制） -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <defs>
-  <linearGradient id="glassbg" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#FDFDFE"/><stop offset=".55" stop-color="#E9EEF3"/><stop offset="1" stop-color="#DDE8E1"/>
-  </linearGradient>
-  <radialGradient id="discg" cx=".38" cy=".34" r=".85">
-    <stop offset="0" stop-color="#4A4D55"/><stop offset=".55" stop-color="#26282E"/><stop offset="1" stop-color="#141519"/>
-  </radialGradient>
   <linearGradient id="skyMint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#BFE8D2"/><stop offset=".6" stop-color="#E6F4E4"/><stop offset="1" stop-color="#F6EFD8"/></linearGradient>
   <linearGradient id="skySunset" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7A4A8C"/><stop offset=".45" stop-color="#E0764F"/><stop offset=".78" stop-color="#F4B26B"/><stop offset="1" stop-color="#F9DCAC"/></linearGradient>
   <linearGradient id="skyNight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#141233"/><stop offset=".6" stop-color="#2C2560"/><stop offset="1" stop-color="#4A3A78"/></linearGradient>
   <linearGradient id="skySea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A8D4EC"/><stop offset=".55" stop-color="#D8EDF2"/><stop offset="1" stop-color="#F2E3C2"/></linearGradient>
 </defs>
-<symbol id="appicon" viewBox="0 0 96 96">
-  <rect x="2" y="2" width="92" height="92" rx="24" fill="url(#glassbg)"/>
-  <rect x="2" y="2" width="92" height="92" rx="24" fill="none" stroke="rgba(16,16,19,.10)"/>
-  <circle cx="48" cy="48" r="31" fill="url(#discg)"/>
-  <circle cx="48" cy="48" r="25.5" fill="none" stroke="rgba(255,255,255,.13)" stroke-width="1.4"/>
-  <circle cx="48" cy="48" r="20.5" fill="none" stroke="rgba(255,255,255,.09)" stroke-width="1.4"/>
-  <path d="M24 34 A31 31 0 0 1 62 20.5" fill="none" stroke="#1A9E6F" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="M20.5 42 A31 31 0 0 1 30 24" fill="none" stroke="#1A9E6F" stroke-width="3.4" stroke-linecap="round" opacity=".45"/>
-  <circle cx="48" cy="48" r="13.5" fill="#101013"/>
-  <path d="M53.5 38.5v13.2a4.6 4.6 0 1 1-2.6-4.1V41.8l7-2v-3.6l-9.6 2.7v12.9a4.6 4.6 0 1 1-2.6-4.1V41l7.8-2.5z" fill="#fff" transform="translate(-3.4 1.6) scale(.94)"/>
-  <ellipse cx="34" cy="22" rx="20" ry="9" fill="rgba(255,255,255,.55)" transform="rotate(-18 34 22)"/>
-</symbol>
 <symbol id="art-mint" viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice">
   <rect width="400" height="400" fill="url(#skyMint)"/>
   <circle cx="288" cy="108" r="46" fill="#FFF3C4"/><circle cx="288" cy="108" r="66" fill="#FFF3C4" opacity=".35"/>
@@ -525,10 +575,10 @@ footer{padding:72px 0 48px}
 </svg>
 
 <nav class="nav" aria-label="主导航">
-  <a class="brand" href="#top"><svg aria-hidden="true"><use href="#appicon"/></svg><span>Flyme Music<small>ANDROID 原生版</small></span></a>
+  <a class="brand" href="#top"><img src="/icon-512.png" alt="" aria-hidden="true"><span>Flyme Music<small>ANDROID 原生版</small></span></a>
   <div class="nav-links" id="navLinks">
     <a href="#color">取色</a><a href="#lyrics">歌词</a><a href="#sources">音源</a>
-    <a href="#ai">AI 管家</a><a href="#details">细节</a>
+    <a href="#update">0.4.0 大更新</a><a href="#ai">AI 管家</a><a href="#film">宣传片</a>
   </div>
   <a class="btn small" href="#download">获取 Android 版</a>
   <span class="progress-line" id="navProgress" aria-hidden="true"></span>
@@ -537,29 +587,31 @@ footer{padding:72px 0 48px}
 <main id="top">
 <!-- ============ 首屏 ============ -->
 <header class="hero">
+  <canvas id="particleGlobe" aria-hidden="true"></canvas>
   <div class="hero-word" aria-hidden="true">FLYME</div>
   <div class="wrap hero-grid">
     <div>
-      <p class="pill"><i></i>原生版 0.2.6 · 正式签名 · 现已就绪</p>
+      <p class="pill"><i></i>0.4.0 大更新 · 六主题 · LX 音源 · 一起听大厅</p>
       <h1>音乐，<br><span class="flow">流动起来。</span></h1>
-      <p class="sub">为 Android 从零重写的真原生版本。<b>Kotlin + Jetpack Compose + Media3</b>，没有套壳，没有妥协。这台手机是活的——点播放、切歌、拖进度，整页的颜色都会跟着歌曲走。</p>
+      <p class="sub">为 Android 从零重写的真原生版本。<b>Kotlin + Jetpack Compose + Media3</b>，没有套壳，没有妥协。0.4.0 带来六套主题、LX 音源、一起听大厅、歌单社区与账号云同步。这台手机是活的——点播放、切歌、拖进度，整页的颜色都会跟着歌曲走。</p>
       <div class="hero-cta">
         <a class="btn" href="#download">获取 Android 版</a>
         <a class="textlink" href="#color">看看它如何工作 <span class="arr">›</span></a>
       </div>
       <div class="hero-meta">
-        <span><i></i>Android 8.0 及以上</span><span><i></i>arm64-v8a</span><span><i></i>安装包约 11.4 MiB</span>
+        <span><i></i>Android 8.0 及以上</span><span><i></i>arm64-v8a</span><span><i></i>安装包约 <span data-apk-size>11.4</span> MiB</span>
       </div>
       <div class="queue" aria-label="演示播放队列">
         <div class="queue-head"><b>正在播放队列</b><span>演示曲目 · 点任意一首</span></div>
         <div id="queueList"></div>
+        <noscript><p class="noscript-note">演示播放需要开启 JavaScript；下方功能介绍、宣传片与下载不受影响，可直接阅读与下载。</p></noscript>
       </div>
     </div>
 
     <div class="stage" id="stage">
       <div class="vinyl" aria-hidden="true"></div>
       <div class="chip-float c1" aria-hidden="true"><b>逐字歌词</b><span>翻译 · 罗马音 · 锁屏</span></div>
-      <div class="chip-float c2" aria-hidden="true"><b>11.4 MiB</b><span>正式签名 · 轻量原生</span></div>
+      <div class="chip-float c2" aria-hidden="true"><b><span data-apk-size>11.4</span> MiB</b><span>正式签名 · 轻量原生</span></div>
       <div class="phone" id="heroPhone">
         <div class="notch" aria-hidden="true"></div>
         <div class="screen">
@@ -605,6 +657,22 @@ footer{padding:72px 0 48px}
   <div class="wrap wave-wrap" aria-hidden="true"><canvas id="waveCanvas"></canvas></div>
   <p class="hero-note">上方为可交互的界面演示，曲目为虚构演示内容。App 内播放页左滑进歌词、右滑返回——手势即导航。</p>
 </header>
+
+
+<!-- ============ 宣传片 ============ -->
+<section class="film" id="film">
+  <div class="wrap">
+    <div class="film-head reveal">
+      <p class="pill"><i></i>宣传片 · 25 秒</p>
+      <h2 style="margin:22px 0 0">先看一眼，<br>再决定要不要装。</h2>
+      <p class="lede">六套主题、LX 音源、一起听大厅、歌单社区、云同步与车机——0.4.0 的新东西，一条短片说清。</p>
+    </div>
+    <div class="film-frame reveal zoom d1">
+      <video src="/downloads/promo.mp4" poster="/downloads/promo-poster.jpg" controls playsinline preload="metadata" aria-label="Flyme Music 0.4.0 宣传片"></video>
+    </div>
+    <p class="film-note">竖屏短片，点播放即可；建议开声音，配乐为本站合成。</p>
+  </div>
+</section>
 
 <!-- ============ 取色 ============ -->
 <section class="color-sec" id="color">
@@ -678,7 +746,8 @@ footer{padding:72px 0 48px}
       <ul class="feat-list">
         <li><span class="no">01</span><div><b>双组开关</b><p>听哪个平台、走哪条解析通道，分别控制，互不干扰。开关可直接拨动，信号流会实时变化。</p></div></li>
         <li><span class="no">02</span><div><b>自动回落</b><p>解析失败自动切换备用通道，音频始终直连平台 CDN 播放，不经中间服务器转手。</p></div></li>
-        <li><span class="no">03</span><div><b>健康自检</b><p>一键检查各音源与通道状态，哪里不通，一眼看清。</p></div></li>
+        <li><span class="no">03</span><div><b>LX 音源（0.4.0 新增）</b><p>导入你自己的 LX 音源脚本，在沙箱中隔离运行；App 不内置任何来源，用什么音源，完全由你决定。</p></div></li>
+        <li><span class="no">04</span><div><b>健康自检</b><p>一键检查各音源与通道状态，哪里不通，一眼看清。</p></div></li>
       </ul>
     </div>
     <div class="source-card reveal zoom d1" id="sourceCard">
@@ -715,7 +784,7 @@ footer{padding:72px 0 48px}
   <div class="wrap split">
     <div class="chat-card reveal zoom">
       <div class="chat-head">
-        <svg aria-hidden="true"><use href="#appicon"/></svg>
+        <img src="/icon-512.png" alt="" aria-hidden="true">
         <div><b>AI 音乐管家</b><span>懂你的口味，也记得你的习惯</span></div>
         <button class="replay" id="chatReplay">重播演示</button>
       </div>
@@ -740,6 +809,58 @@ footer{padding:72px 0 48px}
         <li><span class="no">02</span><div><b>长期记忆</b><p>记得你的口味与习惯，越聊越懂你，而不是每次从零开始。</p></div></li>
         <li><span class="no">03</span><div><b>连续语音对话</b><p>开车、做饭时开口就能点歌；打字时输入栏自动避让键盘，不遮挡内容。</p></div></li>
       </ul>
+    </div>
+  </div>
+</section>
+
+
+<!-- ============ 0.4.0 大更新 ============ -->
+<section id="update" style="padding-top:10px">
+  <div class="wrap">
+    <div class="reveal" style="max-width:820px">
+      <p class="pill"><i></i>0.4.0 大更新</p>
+      <h2 style="margin:22px 0 18px">这一次，<br>不只是听歌。</h2>
+      <p class="lede">六套主题换着穿，LX 音源自己导入，一起听有了大厅，歌单能分享到社区，账号云同步换机不丢——再加上车机与更懂你的 AI 管家。</p>
+    </div>
+    <div class="theme-row reveal d1" aria-label="六套主题">
+      <div class="theme-chip" style="background:#F2F3F5"><i style="background:linear-gradient(140deg,#CDEBDC,#D7E4F4)"></i><b>空气大圆角</b><span>默认 · 轻盈克制</span></div>
+      <div class="theme-chip" style="background:#0E1A14;color:#E8F5EE"><i style="background:linear-gradient(140deg,#123528,#1A9E6F)"></i><b>深色绿流媒体</b><span style="color:#9DB8A9">夜里听歌首选</span></div>
+      <div class="theme-chip" style="background:#FAFAFA"><i style="background:radial-gradient(circle at 30% 40%,#101013 2.5px,transparent 3px) 0 0/14px 14px,#fff"></i><b>黑白点阵</b><span>极简 · 态度鲜明</span></div>
+      <div class="theme-chip" style="background:#FAF3E2"><i style="background:linear-gradient(140deg,#F0DDB2,#D9A45B)"></i><b>奶油工程</b><span>暖调 · 秩序感</span></div>
+      <div class="theme-chip" style="background:#F7F0E4"><i style="background:linear-gradient(140deg,#EAD9C2,#C4A484)"></i><b>暖纸极简</b><span>像翻一本旧书</span></div>
+      <div class="theme-chip" style="background:#EEE8FF"><i style="background:linear-gradient(140deg,#B9A5F5,#7C5CF6)"></i><b>播客彩</b><span>活泼 · 不无聊</span></div>
+    </div>
+    <div class="bento">
+      <article class="tile wide reveal">
+        <span class="k">一起听大厅</span>
+        <h3>进大厅，找同好一起听</h3>
+        <p>不再只靠口令约人：0.4.0 的一起听大厅里能看到正在共听的房间，点进去就同步进度、切歌与暂停；想自己开房，6 位短口令照样能用，聊天、表情、点歌队列都在。</p>
+      </article>
+      <article class="tile wide reveal d1">
+        <span class="k">歌单社区</span>
+        <h3>好歌单，大家一起听</h3>
+        <p>把你的歌单发布到社区，也能逛别人分享的歌单并一键收藏。听歌从一个人的事，变成一群人的事。</p>
+      </article>
+      <article class="tile reveal">
+        <span class="k">账号云同步</span>
+        <h3>换机，收藏不丢</h3>
+        <p>登录账号后歌单与收藏云端同步，新手机登录即恢复；不登录也能纯本地使用。</p>
+      </article>
+      <article class="tile reveal d1">
+        <span class="k">LX 音源</span>
+        <h3>脚本导入，沙箱运行</h3>
+        <p>兼容 LX 音源协议：导入 JS 脚本即可扩展来源，沙箱隔离执行，不内置、不预设。</p>
+      </article>
+      <article class="tile dark reveal d2">
+        <span class="k">车机</span>
+        <h3>路上，大按钮</h3>
+        <p>车机模式大字大按钮，余光一扫就能操作；配合 AI 管家开口点歌，手不离方向盘。</p>
+      </article>
+      <article class="tile tint reveal">
+        <span class="k">AI 音乐管家</span>
+        <h3>越聊，越懂你</h3>
+        <p>一句话生成歌单、记住你的口味与习惯，连续语音对话——开车做饭时开口就能点歌。</p>
+      </article>
     </div>
   </div>
 </section>
@@ -819,6 +940,12 @@ footer{padding:72px 0 48px}
       </article>
 
       <article class="tile wide reveal">
+        <span class="k">一起听 · 大厅</span>
+        <h3>不在一个地方，也能听同一首歌</h3>
+        <p>0.4.0 新增一起听大厅：逛到正在共听的房间点进去就同步；6 位短口令建房照样保留，Supabase 实时同步暂停、切歌与进度，成员列表、聊天表情与点歌队列齐全。想安静一点，还有静默共听。</p>
+      </article>
+
+      <article class="tile wide reveal">
         <span class="k">歌单与合规</span>
         <h3>收藏不丢，规矩写明</h3>
         <p>歌单可导入、导出与备份，换机不丢收藏；关于、隐私政策、用户协议、开源许可、权限与数据、注意事项与致谢——完整的合规体系，在 App 内「我的」页面写得明明白白。</p>
@@ -834,8 +961,8 @@ footer{padding:72px 0 48px}
     <div class="num-strip">
       <div class="num-cell reveal"><p class="num"><span data-count="4">4</span><em> 页</em></p><p>发现 / 曲库 / 统计 / 我的</p></div>
       <div class="num-cell reveal d1"><p class="num"><span data-count="64">64</span><em> px</em></p><p>玻璃迷你播放栏，持久化可关闭</p></div>
-      <div class="num-cell reveal d2"><p class="num"><span data-count="4">4</span><em> 音源</em></p><p>网易云 / QQ / Joox / 本地</p></div>
-      <div class="num-cell reveal d3"><p class="num"><span data-count="11.4" data-dec="1">11.4</span><em> MiB</em></p><p>正式签名安装包，轻量不臃肿</p></div>
+      <div class="num-cell reveal d2"><p class="num"><span data-count="6">6</span><em> 主题</em></p><p>空气 / 深色绿 / 点阵 / 奶油 / 暖纸 / 播客彩</p></div>
+      <div class="num-cell reveal d3"><p class="num"><span id="apkSizeNum" data-count="11.4" data-dec="1">11.4</span><em> MiB</em></p><p>正式签名安装包，轻量不臃肿</p></div>
     </div>
   </div>
 </section>
@@ -845,18 +972,19 @@ footer{padding:72px 0 48px}
   <div class="wrap">
     <div class="dl-grid">
       <div class="reveal">
-        <svg class="dl-icon" aria-hidden="true"><use href="#appicon"/></svg>
+        <img class="dl-icon" src="/icon-512.png" alt="Flyme Music 图标">
         <p class="pill" style="background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.16);color:#E8E8ED"><i></i>获取 Flyme Music</p>
         <h2 style="margin:22px 0 18px">现在，就让它<br>在你的手机上流动。</h2>
-        <p class="lede">0.2.6 正式版已发布。正式签名版本，装好之后每次更新同签名覆盖安装，数据与歌单都在；App 内也会自动检查新版。</p>
+        <p class="lede"><span data-release-version>0.2.6</span> 正式版已发布。正式签名版本，装好之后每次更新同签名覆盖安装，数据与歌单都在；App 内也会自动检查新版。</p>
+        <p class="release-notes"><b>本版更新：</b><span id="releaseNotes">一起听升级 Supabase 实时同步：6 位短口令建房、页面版房间（歌词同步滚动、成员列表、聊天表情、点歌队列）；删除歌词舞台。</span></p>
         <div class="dl-actions">
-          <a class="btn" href="/downloads/FlymeMusic-0.2.6-release.apk">下载 0.2.6 APK</a>
+          <a class="btn" id="dlApkBtn" href="/downloads/FlymeMusic-0.2.6-release.apk">下载 <span data-release-version>0.2.6</span> APK</a>
           <a class="textlink" href="https://github.com/XTH-LOVE/FlymeMusic-Android" target="_blank" rel="noopener">GitHub <span class="arr">›</span></a>
         </div>
       </div>
       <dl class="spec-card reveal zoom d1">
-        <div class="spec-row"><dt>最新版本</dt><dd>0.2.6 · Release</dd></div>
-        <div class="spec-row"><dt>安装包大小</dt><dd>约 11.4 MiB</dd></div>
+        <div class="spec-row"><dt>最新版本</dt><dd><span data-release-version>0.2.6</span> · Release</dd></div>
+        <div class="spec-row"><dt>安装包大小</dt><dd id="apkSize">约 11.4 MiB</dd></div>
         <div class="spec-row"><dt>SHA-256</dt><dd id="apkSha" style="word-break:break-all;font-size:12px">aad26622d086162c96722101cea3125dd25840cb55954c8168b11fd4c40d24c8</dd></div>
         <div class="spec-row"><dt>系统要求</dt><dd>Android 8.0 及以上</dd></div>
         <div class="spec-row"><dt>处理器架构</dt><dd>arm64-v8a</dd></div>
@@ -866,7 +994,7 @@ footer{padding:72px 0 48px}
     </div>
     <div class="install" id="install">
       <div class="step reveal"><span class="n">1</span><b>先备份，再卸载旧版</b><p>正式版与旧测试版签名不同。若装过测试版，请先在旧版内导出备份歌单，再卸载旧版。</p></div>
-      <div class="step reveal d1"><span class="n">2</span><b>安装正式版</b><p>点上方按钮下载 0.2.6 安装包并安装；系统提示时，允许「安装未知应用」即可。</p></div>
+      <div class="step reveal d1"><span class="n">2</span><b>安装正式版</b><p>点上方按钮下载 <span data-release-version>0.2.6</span> 安装包并安装；系统提示时，允许「安装未知应用」即可。</p></div>
       <div class="step reveal d2"><span class="n">3</span><b>此后覆盖更新</b><p>后续正式版同签名，直接覆盖安装，歌单、下载与设置完整保留。</p></div>
     </div>
   </div>
@@ -877,12 +1005,12 @@ footer{padding:72px 0 48px}
   <div class="wrap">
     <div class="foot-top">
       <div class="foot-brand">
-        <svg aria-hidden="true"><use href="#appicon"/></svg>
+        <img src="/icon-512.png" alt="" aria-hidden="true">
         <div><b>Flyme Music</b><span>for Android · 原生版 · 由 XTH-LOVE 开发</span></div>
       </div>
       <nav class="foot-links" aria-label="页脚导航">
         <a href="#color">取色</a><a href="#lyrics">歌词</a><a href="#sources">音源</a>
-        <a href="#ai">AI 管家</a><a href="#download">下载</a>
+        <a href="#update">0.4.0 大更新</a><a href="#film">宣传片</a><a href="#ai">AI 管家</a><a href="#download">下载</a>
         <a href="https://github.com/XTH-LOVE/FlymeMusic-Android" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
@@ -891,7 +1019,7 @@ footer{padding:72px 0 48px}
       <p><b>版权说明：</b>音乐版权归各平台及权利方所有，Flyme Music 仅作播放工具；请通过各平台的正当渠道支持你喜欢的音乐人。</p>
       <p><b>功能限制：</b>超级岛等系统特性需小米白名单支持；听歌识曲需自备 AudD token；AI 音乐管家需填入你自己的 API Key。</p>
       <p><b>合规入口：</b>App 内「我的」页面提供关于、隐私政策、用户协议、开源许可、权限与数据、注意事项与致谢的完整说明。</p>
-      <p>© 2026 XTH-LOVE · Flyme Music for Android 0.2.6</p>
+      <p>© 2026 XTH-LOVE · Flyme Music for Android <span data-release-version>0.2.6</span></p>
     </div>
   </div>
 </footer>
@@ -1395,29 +1523,141 @@ if("IntersectionObserver" in window){
 </script>
 
 <script>
-/* GitHub 联动：官网版本与下载自动跟随 GitHub 最新 Release，无需重新部署 */
+/* 版本联动：只读结构化 /version.json（worker 校验 Release
+   manifest 后输出，含 versionCode），不直连 GitHub API、
+   不从页面正文正则猜版本号。字段逐个校验后才上屏；
+   取不到或不合规时，保留静态文案、SHA 与下载链接（无 JS 亦然）。 */
 (function(){
-  fetch("https://api.github.com/repos/XTH-LOVE/FlymeMusic-Android/releases/latest",{headers:{"Accept":"application/vnd.github+json"}})
+  fetch("/version.json",{headers:{"Accept":"application/json"}})
   .then(function(r){return r.ok?r.json():null;})
-  .then(function(rel){
-    if(!rel||!rel.tag_name)return;
-    var ver=rel.tag_name.replace(/^v/,"");
-    var asset=(rel.assets||[]).filter(function(a){return /\.apk$/i.test(a.name);})[0];
-    if(!asset)return;
-    var cur=(document.body.textContent.match(/原生版\s*(\d+\.\d+\.\d+)/)||[])[1];
-    if(cur&&cur!==ver){
-      var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
-        var p=n.parentNode&&n.parentNode.nodeName;
-        return (p==="SCRIPT"||p==="STYLE")?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;}});
-      var nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);
-      nodes.forEach(function(n){if(n.nodeValue.indexOf(cur)>-1)n.nodeValue=n.nodeValue.split(cur).join(ver);});
-      document.querySelectorAll('a[href*="/downloads/"],a[href*="releases/download/"]').forEach(function(a){
-        a.href="/downloads/"+asset.name;});
+  .then(function(v){
+    if(!v||typeof v!=="object")return;
+    var version=String(v.version||"").replace(/^v/,"");
+    if(!/^\d+\.\d+\.\d+$/.test(version))return;
+    document.querySelectorAll("[data-release-version]").forEach(function(el){
+      el.textContent=version;
+    });
+    /* 下载链接只接受 https 且以 .apk 结尾的地址 */
+    try{
+      var u=new URL(String(v.apkUrl||""),location.origin);
+      if(u.protocol==="https:"&&/\.apk$/i.test(u.pathname)){
+        var btn=document.getElementById("dlApkBtn");
+        if(btn)btn.href=u.href;
+      }
+    }catch(e){}
+    var sha=String(v.sha256||"").toLowerCase();
+    if(/^[0-9a-f]{64}$/.test(sha)){
+      var el=document.getElementById("apkSha");
+      if(el)el.textContent=sha;
+    }
+    var size=Number(v.size||0);
+    if(Number.isFinite(size)&&size>0){
+      var mib=(size/1048576).toFixed(1);
+      var s=document.getElementById("apkSize");
+      if(s)s.textContent="约 "+mib+" MiB";
+      document.querySelectorAll("[data-apk-size]").forEach(function(el){
+        el.textContent=mib;
+      });
+      var n=document.getElementById("apkSizeNum");
+      if(n){n.setAttribute("data-count",mib);n.textContent=mib;}
+    }
+    if(typeof v.notes==="string"&&v.notes.trim()){
+      var notes=document.getElementById("releaseNotes");
+      if(notes)notes.textContent=v.notes.trim().slice(0,300);
     }
   }).catch(function(){});
-  fetch("/version.json").then(function(r){return r.ok?r.json():null;}).then(function(v){
-    if(v&&v.sha256){var el=document.getElementById("apkSha");if(el)el.textContent=v.sha256;}
-  }).catch(function(){});
+})();
+</script>
+
+<script>
+/* Particle Globe（自写，斐波那契球面点阵）：
+   - 手机 / 低核 / 省流量降档粒子数与 DPR，移动端约 30fps
+   - 离屏或页面不可见时真正取消 rAF，不空转
+   - prefers-reduced-motion 直接不启动（CSS 亦隐藏画布）
+   - 纯装饰：无 JS 时画布为空，正文与下载不受影响 */
+(function(){
+  var cv=document.getElementById("particleGlobe");
+  if(!cv||!cv.getContext)return;
+  if(matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+  var ctx=cv.getContext("2d");
+  var pts=[],rot=0,raf=0,running=false,inView=true,last=0,frameMs=0,tier="";
+
+  function pickTier(){
+    var w=innerWidth||1024;
+    var cores=navigator.hardwareConcurrency||8;
+    var mem=navigator.deviceMemory||8;
+    var saveData=!!(navigator.connection&&navigator.connection.saveData);
+    if(saveData||mem<=2)return {n:90,dpr:1,frameMs:50,key:"saver"};
+    if(w<=640)return {n:140,dpr:1.25,frameMs:33,key:"mobile"};
+    if(w<=980||cores<=4)return {n:240,dpr:1.4,frameMs:33,key:"tablet"};
+    return {n:420,dpr:1.6,frameMs:0,key:"desktop"};
+  }
+  function build(cfg){
+    pts=[];frameMs=cfg.frameMs;tier=cfg.key;
+    for(var i=0;i<cfg.n;i++){
+      var y=1-(i/(cfg.n-1))*2,r=Math.sqrt(Math.max(0,1-y*y)),th=i*2.399963;
+      pts.push([Math.cos(th)*r,y,Math.sin(th)*r]);
+    }
+    var b=cv.getBoundingClientRect();
+    cv.width=Math.max(1,Math.round(b.width*cfg.dpr));
+    cv.height=Math.max(1,Math.round(b.height*cfg.dpr));
+  }
+  function draw(){
+    var w=cv.width,h=cv.height,cx=w/2,cy=h/2,R=Math.min(w,h)*0.42;
+    ctx.clearRect(0,0,w,h);
+    var cs=Math.cos(rot),sn=Math.sin(rot);
+    for(var i=0;i<pts.length;i++){
+      var p=pts[i],x=p[0]*cs-p[2]*sn,z=p[0]*sn+p[2]*cs;
+      var sc=1/(1.6-z*0.55),depth=(z+1)/2;
+      ctx.beginPath();
+      ctx.arc(cx+x*R*sc,cy+p[1]*R*sc,(0.9+1.5*depth)*sc,0,6.283);
+      ctx.fillStyle="rgba(26,158,111,"+(0.14+0.5*depth).toFixed(3)+")";
+      ctx.fill();
+    }
+  }
+  function frame(now){
+    raf=0;
+    if(!running)return;
+    if(frameMs&&now-last<frameMs){raf=requestAnimationFrame(frame);return;}
+    last=now;rot+=frameMs?0.0032:0.0016;draw();
+    raf=requestAnimationFrame(frame);
+  }
+  function start(){
+    if(running||!inView||document.hidden)return;
+    running=true;last=0;raf=requestAnimationFrame(frame);
+  }
+  function stop(){
+    running=false;
+    if(raf)cancelAnimationFrame(raf);
+    raf=0;
+  }
+  build(pickTier());draw();
+
+  if("IntersectionObserver" in window){
+    new IntersectionObserver(function(es){
+      inView=!!es[0].isIntersecting;
+      if(inView)start();else stop();
+    },{rootMargin:"80px"}).observe(cv);
+  }
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden)stop();else start();
+  });
+  addEventListener("pagehide",stop);
+  var resizeTimer=0;
+  addEventListener("resize",function(){
+    clearTimeout(resizeTimer);
+    resizeTimer=setTimeout(function(){
+      var cfg=pickTier();
+      if(cfg.key!==tier)build(cfg);
+      else{
+        var b=cv.getBoundingClientRect();
+        cv.width=Math.max(1,Math.round(b.width*cfg.dpr));
+        cv.height=Math.max(1,Math.round(b.height*cfg.dpr));
+      }
+      if(!running)draw();
+    },180);
+  },{passive:true});
+  start();
 })();
 </script>
 </body>

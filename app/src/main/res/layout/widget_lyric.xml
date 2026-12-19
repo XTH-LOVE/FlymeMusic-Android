@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 大尺寸歌词小组件：上一句/当前句大字/下一句 + 歌名歌手 + 播放控制 -->
+<!-- 大尺寸歌词小组件（单布局）：上一句/当前句大字/下一句 + 歌名歌手
+     + 播放控制/收藏，配色随深浅色；矮尺寸时代码隐藏上下句。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/lyric_root"
     android:layout_width="match_parent"
@@ -17,7 +18,7 @@
         android:layout_height="match_parent"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="18dp">
 
         <TextView
             android:id="@+id/lyric_prev"
@@ -26,7 +27,7 @@
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:textColor="#80FFFFFF"
+            android:textColor="@color/widget_faint"
             android:textSize="14sp" />
 
         <TextView
@@ -39,8 +40,8 @@
             android:gravity="center"
             android:maxLines="2"
             android:text="Flyme Music"
-            android:textColor="#FFFFFF"
-            android:textSize="24sp"
+            android:textColor="@color/widget_title"
+            android:textSize="23sp"
             android:textStyle="bold" />
 
         <TextView
@@ -50,19 +51,19 @@
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
-            android:textColor="#80FFFFFF"
+            android:textColor="@color/widget_faint"
             android:textSize="14sp" />
 
         <TextView
             android:id="@+id/lyric_song"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
             android:text="点按打开，选一首歌"
-            android:textColor="#CCFFFFFF"
+            android:textColor="@color/widget_sub"
             android:textSize="13sp" />
 
         <LinearLayout
@@ -74,18 +75,19 @@
 
             <ImageView
                 android:id="@+id/lyric_btn_prev"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:contentDescription="上一首"
                 android:padding="8dp" />
 
             <FrameLayout
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:layout_marginStart="10dp"
-                android:layout_marginEnd="10dp">
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp">
 
                 <ImageView
+                    android:id="@+id/lyric_btn_bg"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:src="@drawable/widget_btn_bg" />
@@ -100,10 +102,18 @@
 
             <ImageView
                 android:id="@+id/lyric_btn_next"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
                 android:contentDescription="下一首"
                 android:padding="8dp" />
+
+            <ImageView
+                android:id="@+id/lyric_btn_fav"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="6dp"
+                android:contentDescription="收藏"
+                android:padding="9dp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

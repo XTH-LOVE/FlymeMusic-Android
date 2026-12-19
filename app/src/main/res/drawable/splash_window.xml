@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  系统启动图（浅色）：冷启动 starting window，与 Compose 开屏
+  （ui/SplashCover.kt）首帧同图同位无缝交接。
+  底色 = 默认浅色主题空气底 air #F3F4F6（ui/Theme.kt），与开屏
+  背景一致；图标 = splash_icon 原图（透明底，drawable-nodpi），
+  尺寸 148dp 与开屏 Image 一致。
+  位置估算：开屏列（舞台 272 + 间隔 16 + 字标 44 = 332dp）居中
+  再上移 48dp，图标 148dp 底距舞台底 26dp，图标中心 =
+  屏高/2 - 332/2 - 48 + (272-26-74) = 屏高/2 - 42dp。
+  故 layer-list item 底部内缩 84dp 后 gravity center，
+  图标中心恰为屏高/2 - 42dp，与开屏落定位重合。
+  bitmap gravity=fill：原图 1024px nodpi 固有尺寸远大于 148dp
+  框，center 会居中裁剪放大，fill 才等比缩进框内（正方形无拉伸）。
+  非默认主题风格/OLED/封面取色时开屏底色不同，交接会有轻微色差。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#F3F4F6" />
+        </shape>
+    </item>
+    <item
+        android:width="148dp"
+        android:height="148dp"
+        android:gravity="center"
+        android:bottom="84dp">
+        <bitmap
+            android:src="@drawable/splash_icon"
+            android:gravity="fill"
+            android:antialias="true"
+            android:filter="true" />
+    </item>
+</layer-list>

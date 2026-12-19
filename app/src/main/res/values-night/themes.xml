@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.FlymeMusic" parent="android:Theme.Material.NoActionBar">
-        <!-- 深色空气底，与深色启动封面同色 -->
-        <item name="android:windowBackground">#101013</item>
+        <!-- 系统启动图深色版：空气底 #101013 + 同图同位，
+             见 drawable/splash_window_dark.xml -->
+        <item name="android:windowBackground">@drawable/splash_window_dark</item>
+        <!-- Android 12+ 系统闪屏底色（API 31 起生效，旧系统忽略） -->
+        <item name="android:windowSplashScreenBackground">#101013</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

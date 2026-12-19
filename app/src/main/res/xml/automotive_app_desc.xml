@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto 投屏描述：声明为媒体应用，车机据此在媒体列表列出本 App。
+     浏览树/语音搜索走 PlaybackService 的 MediaLibrarySession。 -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

@@ -1,2 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources><color name="ic_launcher_background">#F3F4F6</color></resources>
+<resources>
+    <color name="ic_launcher_background">#EE3B40</color>
+    <!-- 小组件浅色配色（深色见 values-night；运行时代码按配置再校准） -->
+    <color name="widget_bg_color">#F3F4F6</color>
+    <color name="widget_title">#111114</color>
+    <color name="widget_sub">#4A4A52</color>
+    <color name="widget_faint">#7A7A84</color>
+    <color name="widget_btn_bg_color">#111114</color>
+</resources>

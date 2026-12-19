@@ -1,6 +1,7 @@
 package com.xthlove.flymemusic
 
 import com.xthlove.flymemusic.data.Track
+import com.xthlove.flymemusic.data.TrackIdentity
 import com.xthlove.flymemusic.player.QueueMapping
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -136,11 +137,86 @@ class QueueMappingTest {
     }
 
     @Test
+    fun sharedKeyRefreshedListDoesNotResolveToOtherSong() {
+        // 真机残留路径：QQ 多首共用 qq:0，列表刷新后 hint 位置
+        // 已是另一首共用 key 的歌——绝不能认它，必须返回 -1
+        // 让调用方单播被点的那首
+        val clicked = track("0", source = "qq", name = "甲")
+        val refreshed = listOf(
+            track("0", source = "qq", name = "乙"),
+            track("0", source = "qq", name = "丙"),
+        )
+        assertEquals(-1,
+            QueueMapping.resolveClickedIndex(refreshed, clicked, hintIndex = 0))
+        // 同名同歌手的新实例（封面补齐刷新）仍能定位
+        val sameSongNewInstance = listOf(
+            track("0", source = "qq", name = "乙"),
+            track("0", source = "qq", name = "甲"),
+        )
+        assertEquals(1, QueueMapping.resolveClickedIndex(
+            sameSongNewInstance, clicked, hintIndex = 0))
+    }
+
+    @Test
+    fun sameQueueRejectsDifferentSongsSharingKey() {
+        // 两份不同的 QQ 搜索结果全是 qq:0：裸 key 会误判同队列、
+        // playQueue 复用旧队列，点新列表第 2 首播旧列表第 2 首
+        val oldQueue = listOf(
+            track("0", source = "qq", name = "旧一"),
+            track("0", source = "qq", name = "旧二"),
+        )
+        val newList = listOf(
+            track("0", source = "qq", name = "新一"),
+            track("0", source = "qq", name = "新二"),
+        )
+        assertTrue(!QueueMapping.isSameQueue(oldQueue, newList))
+        // 同一批歌的新实例仍是同队列（随机历史不误清）
+        val refreshed = listOf(
+            track("0", source = "qq", name = "旧一"),
+            track("0", source = "qq", name = "旧二"),
+        )
+        assertTrue(QueueMapping.isSameQueue(oldQueue, refreshed))
+    }
+
+    @Test
+    fun mediaIdFingerprintSurvivesQueueMutation() {
+        // 队列删掉队首后旧 item 下标过期：下标处恰好是共用 key
+        // 的另一首时，靠指纹找真身，不能认错位那首
+        val a = track("0", source = "qq", name = "甲")
+        val b = track("0", source = "qq", name = "乙")
+        val c = track("0", source = "qq", name = "丙")
+        val mediaIdOfC = QueueMapping.mediaIdFor(2, c)
+        val mutated = listOf(b, c) // 删了甲，丙从下标 2 变 1
+        assertEquals(1, QueueMapping.indexForMediaId(mutated, mediaIdOfC))
+        // 真身已不在队列：返回 -1，绝不退回裸 key 认乙
+        assertEquals(-1,
+            QueueMapping.indexForMediaId(listOf(a, b), mediaIdOfC))
+        assertTrue(QueueMapping.mediaIdMatches(c, mediaIdOfC))
+        assertTrue(!QueueMapping.mediaIdMatches(b, mediaIdOfC))
+    }
+
+    @Test
     fun sameQueueDetectionByContent() {
         val a = listOf(track("1"), track("2"))
         val b = listOf(track("1"), track("2"))
         val c = listOf(track("2"), track("1"))
         assertTrue(QueueMapping.isSameQueue(a, b))
         assertTrue(!QueueMapping.isSameQueue(a, c))
+    }
+
+    @Test
+    fun identityKeyAndDistinctSameSongKeepSharedKeySongs() {
+        val x = track("0", source = "qq", name = "甲")
+        val y = track("0", source = "qq", name = "乙")
+        val xDup = track("0", source = "qq", name = "甲")
+        // 共用 qq:0 的不同歌身份键不同，真重复才同键
+        assertNotEquals(
+            TrackIdentity.identityKey(x), TrackIdentity.identityKey(y))
+        assertEquals(
+            TrackIdentity.identityKey(x), TrackIdentity.identityKey(xDup))
+        assertEquals("netease:1", TrackIdentity.identityKey(track("1")))
+        // 搜索去重不塌首：三首共用 key 保留两首不同的
+        val deduped = TrackIdentity.distinctSameSong(listOf(x, y, xDup))
+        assertEquals(listOf("甲", "乙"), deduped.map { it.name })
     }
 }

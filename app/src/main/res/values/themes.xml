@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.FlymeMusic" parent="android:Theme.Material.Light.NoActionBar">
-        <!-- 与启动封面同色（空气底），冷启动无闪烁；深色见 values-night -->
-        <item name="android:windowBackground">#F3F4F6</item>
+        <!-- 系统启动图与 Compose 开屏首帧同图同位无缝交接：
+             空气底 #F3F4F6 + splash_icon 原图 178dp 中心上移 57dp
+             （估算见 drawable/splash_window.xml） -->
+        <item name="android:windowBackground">@drawable/splash_window</item>
+        <!-- Android 12+ 系统闪屏底色（API 31 起生效，旧系统忽略）：
+             windowBackground 为 drawable 时系统闪屏无法取色，
+             显式给空气底避免白闪；闪屏图标由系统取启动图标居中
+             展示，尺寸/位置系统定，与开屏落定位不完全重合 -->
+        <item name="android:windowSplashScreenBackground">#F3F4F6</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

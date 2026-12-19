@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="description" content="朋友分享的 Flyme Music 听歌足迹：音乐人格、累计聆听、最爱歌手与听歌时段。">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<title>听歌足迹 · Flyme Music</title>
+<style>
+:root{
+  --air:#F2F3F5; --ink:#101013; --ink2:#2B2B30; --titanium:#5F5F68; --faint:#8A8A93;
+  --emerald:#0C7A52; --card:#FFFFFF; --inset:#ECECF0; --line:rgba(16,16,19,.09);
+  --shadow:0 30px 70px rgba(28,34,48,.13),0 3px 10px rgba(28,34,48,.06);
+  --shadow-sm:0 12px 32px rgba(28,34,48,.09),0 1px 4px rgba(28,34,48,.05);
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);color:var(--ink);background:var(--air);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;line-height:1.5;
+  min-height:100vh;display:flex;flex-direction:column;align-items:center;
+  padding:28px 16px max(env(safe-area-inset-bottom,0px),36px);position:relative;overflow-x:hidden}
+.blob{position:fixed;border-radius:50%;filter:blur(70px);opacity:.55;pointer-events:none;z-index:0}
+.blob.a{width:420px;height:420px;background:#CDEBDC;top:-160px;left:-120px}
+.blob.b{width:380px;height:380px;background:#D7E4F4;top:10%;right:-160px}
+.blob.c{width:340px;height:340px;background:#F4E7D2;bottom:-160px;left:30%}
+main{position:relative;z-index:1;width:min(560px,100%)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px;letter-spacing:-.01em;
+  color:var(--ink);text-decoration:none;min-height:44px}
+.brand small{font-size:11px;font-weight:700;color:var(--faint);letter-spacing:.08em}
+.card{background:var(--card);border-radius:28px;box-shadow:var(--shadow);
+  padding:32px 28px;margin-top:14px}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.12em;color:var(--emerald)}
+.who{margin-top:14px;font-size:15px;color:var(--titanium)}
+.tag{font-size:clamp(38px,10vw,52px);font-weight:800;letter-spacing:-.02em;line-height:1.15;margin-top:2px}
+.evidence{margin-top:6px;font-size:15px;color:var(--titanium)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.chip{background:var(--inset);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:20px 12px;margin-top:28px;
+  padding-top:24px;border-top:1px solid var(--line)}
+.stat b{display:block;font-size:26px;font-weight:750;letter-spacing:-.01em;line-height:1.2}
+.stat span{font-size:12px;color:var(--faint)}
+.fav{margin-top:24px;padding-top:20px;border-top:1px solid var(--line);display:grid;gap:8px}
+.fav p{font-size:15px;color:var(--ink2)}
+.fav b{color:var(--ink)}
+.periods{margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
+.periods h2,.fav h2{font-size:13px;font-weight:700;color:var(--titanium);letter-spacing:.06em;margin-bottom:12px}
+.prow{display:flex;align-items:center;gap:10px;margin:7px 0;font-size:13px;color:var(--titanium)}
+.prow .pl{width:34px;flex:none}
+.prow .pv{width:42px;flex:none;text-align:right;font-variant-numeric:tabular-nums}
+.track{flex:1;height:8px;border-radius:99px;background:var(--inset);overflow:hidden}
+.fill{height:100%;border-radius:99px;background:var(--emerald);width:0;transition:width .9s cubic-bezier(.2,.8,.2,1)}
+.fill.night{background:var(--ink)}
+.note{margin-top:24px;font-size:12px;line-height:1.7;color:var(--faint)}
+.actions{display:grid;gap:10px;margin-top:22px}
+.btn{display:flex;align-items:center;justify-content:center;background:var(--ink);color:#fff;
+  font-size:16px;font-weight:600;text-decoration:none;border-radius:999px;padding:16px 22px;
+  min-height:54px;box-shadow:0 14px 32px rgba(16,16,19,.24);transition:transform .25s cubic-bezier(.2,.8,.2,1)}
+.btn:hover{transform:translateY(-2px)} .btn:active{transform:scale(.97)}
+.btn.ghost{background:rgba(255,255,255,.9);color:var(--ink);border:1px solid var(--line);
+  box-shadow:var(--shadow-sm)}
+.state{text-align:center;padding:18px 6px 8px}
+.state h1{font-size:26px;font-weight:750;letter-spacing:-.01em}
+.state p{margin-top:10px;font-size:15px;line-height:1.7;color:var(--titanium)}
+.codebox{margin-top:26px;padding-top:22px;border-top:1px solid var(--line)}
+.codebox label{display:block;font-size:13px;font-weight:600;color:var(--titanium);margin-bottom:10px}
+.codeform{display:flex;gap:8px}
+.codeform input{flex:1;min-width:0;font:inherit;font-size:17px;font-weight:700;letter-spacing:.22em;
+  text-transform:uppercase;text-align:center;color:var(--ink);background:var(--inset);
+  border:1px solid transparent;border-radius:999px;padding:13px 10px;outline:none}
+.codeform input:focus{border-color:var(--ink);background:#fff}
+.codeform button{flex:none;font:inherit;font-size:15px;font-weight:600;color:#fff;background:var(--ink);
+  border:0;border-radius:999px;padding:13px 22px;cursor:pointer;min-height:50px}
+.foot{position:relative;z-index:1;margin-top:22px;font-size:12px;color:var(--faint);text-align:center}
+.foot a{color:var(--titanium);font-weight:600;text-decoration:none}
+[hidden]{display:none!important}
+@media(max-width:420px){.card{padding:26px 20px}.stats{grid-template-columns:repeat(3,1fr);gap:16px 8px}
+  .stat b{font-size:22px}}
+</style>
+</head>
+<body>
+<div class="blob a"></div><div class="blob b"></div><div class="blob c"></div>
+<main>
+  <a class="brand" href="/">Flyme Music <small>ANDROID</small></a>
+
+  <!-- 足迹卡（数据由链接片段 #d= 或口令 #c= 在本地解码渲染） -->
+  <section class="card" id="card" hidden aria-label="听歌足迹卡">
+    <div class="eyebrow" id="eyebrow">FLYME MUSIC · 听歌足迹</div>
+    <p class="who" id="who"></p>
+    <h1 class="tag" id="tag"></h1>
+    <p class="evidence" id="evidence"></p>
+    <div class="chips" id="chips"></div>
+    <div class="stats" id="stats"></div>
+    <div class="fav" id="fav" hidden>
+      <h2>最爱</h2>
+      <p id="favArtist" hidden></p>
+      <p id="favSong" hidden></p>
+    </div>
+    <div class="periods" id="periods" hidden>
+      <h2>听歌时段</h2>
+      <div id="periodRows"></div>
+    </div>
+    <p class="note">时长为真实聆听记录，由 Flyme Music 在朋友手机本地生成；
+      这张卡只含朋友确认分享的摘要，不含账号与播放明细。</p>
+  </section>
+
+  <!-- 无数据 / 链接损坏 / 口令过期 -->
+  <section class="card" id="stateCard" hidden>
+    <div class="state">
+      <h1 id="stateTitle">这张足迹卡打不开</h1>
+      <p id="stateText"></p>
+    </div>
+    <div class="codebox">
+      <label for="codeInput">有 6 位足迹口令？输入口令查看</label>
+      <form class="codeform" id="codeForm">
+        <input id="codeInput" maxlength="6" autocomplete="off" autocapitalize="characters"
+          spellcheck="false" placeholder="ABC123" aria-label="6 位足迹口令">
+        <button type="submit">查看</button>
+      </form>
+    </div>
+  </section>
+
+  <div class="actions">
+    <a class="btn" id="dlBtn" href="/#download">下载 Flyme Music，生成我的足迹</a>
+    <a class="btn ghost" id="openAppBtn" href="flymemusic://">已安装？在 App 内看这张足迹卡</a>
+    <a class="btn ghost" href="/">去官网看看</a>
+  </div>
+</main>
+<p class="foot">Flyme Music for Android · <a href="/">flyme-music-android.pages.dev</a></p>
+
+<script>
+(function () {
+  "use strict";
+  var PERIOD_LABELS = ["清晨", "午后", "夜晚", "深夜"];
+  var CODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
+
+  function $(id) { return document.getElementById(id); }
+  function clampInt(v, max) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n) || n < 0) return 0;
+    return Math.min(n, max);
+  }
+  function str(v, max) { return typeof v === "string" ? v.slice(0, max) : ""; }
+
+  // 与 App FootprintShare.summaryJson / worker /api/share 同一份 v1 白名单校验；
+  // 链接里多塞的字段一律忽略，数字钳制范围，文本只经 textContent 上屏。
+  function sanitize(raw) {
+    if (!raw || typeof raw !== "object" || raw.v !== 1) return null;
+    var d = {
+      period: str(raw.period, 12) || "这一年",
+      nick: str(raw.nick, 16),
+      plays: clampInt(raw.plays, 10000000),
+      mins: clampInt(raw.mins, 10000000),
+      days: clampInt(raw.days, 10000),
+      songs: clampInt(raw.songs, 1000000),
+      artists: clampInt(raw.artists, 100000),
+      peakMonth: clampInt(raw.peakMonth, 12),
+      peakPlays: clampInt(raw.peakPlays, 1000000),
+      tag: str(raw.tag, 12),
+      evidence: str(raw.evidence, 60),
+      tags: Array.isArray(raw.tags)
+        ? raw.tags.slice(0, 3).map(function (t) { return str(t, 12); }).filter(Boolean)
+        : [],
+      topArtist: null,
+      topSong: null,
+      periods: null
+    };
+    if (!d.tag || d.plays <= 0) return null;
+    if (raw.topArtist && typeof raw.topArtist === "object") {
+      var an = str(raw.topArtist.n, 40);
+      if (an) d.topArtist = { n: an, c: clampInt(raw.topArtist.c, 1000000) };
+    }
+    if (raw.topSong && typeof raw.topSong === "object") {
+      var sn = str(raw.topSong.n, 40);
+      if (sn) {
+        d.topSong = {
+          n: sn, a: str(raw.topSong.a, 40),
+          c: clampInt(raw.topSong.c, 1000000)
+        };
+      }
+    }
+    if (Array.isArray(raw.periods) && raw.periods.length === 4) {
+      d.periods = raw.periods.map(function (p) { return clampInt(p, 100); });
+    }
+    return d;
+  }
+
+  function decodePayload(payload) {
+    var b64 = String(payload || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return sanitize(JSON.parse(new TextDecoder("utf-8").decode(bytes)));
+  }
+
+  function showState(title, text) {
+    $("card").hidden = true;
+    $("stateCard").hidden = false;
+    $("stateTitle").textContent = title;
+    $("stateText").textContent = text;
+  }
+
+  function render(d) {
+    $("stateCard").hidden = true;
+    $("card").hidden = false;
+    document.title = (d.nick ? d.nick + "的" : "") + d.period +
+      "听歌足迹 · " + d.tag + " · Flyme Music";
+    $("eyebrow").textContent = "FLYME MUSIC · " + d.period + "听歌足迹";
+    $("who").textContent = d.nick
+      ? d.nick + " 的音乐人格是"
+      : "一位 Flyme Music 听众的音乐人格是";
+    $("tag").textContent = d.tag;
+    $("evidence").textContent = d.evidence;
+
+    var chips = $("chips");
+    chips.textContent = "";
+    d.tags.forEach(function (t) {
+      var s = document.createElement("span");
+      s.className = "chip";
+      s.textContent = t;
+      chips.appendChild(s);
+    });
+
+    var stats = [
+      [(d.mins / 60).toFixed(1), "累计聆听（小时）"],
+      [String(d.plays), "播放次数"],
+      [String(d.days), "活跃天数"],
+      [String(d.songs), "听过的歌"],
+      [String(d.artists), "听过的歌手"],
+      [d.peakMonth >= 1 ? d.peakMonth + " 月" : "—", "最投入的月份"]
+    ];
+    var box = $("stats");
+    box.textContent = "";
+    stats.forEach(function (pair) {
+      var div = document.createElement("div");
+      div.className = "stat";
+      var b = document.createElement("b");
+      b.textContent = pair[0];
+      var span = document.createElement("span");
+      span.textContent = pair[1];
+      div.appendChild(b);
+      div.appendChild(span);
+      box.appendChild(div);
+    });
+
+    var hasFav = !!(d.topArtist || d.topSong);
+    $("fav").hidden = !hasFav;
+    if (d.topArtist) {
+      $("favArtist").hidden = false;
+      $("favArtist").textContent =
+        "最爱歌手 · " + d.topArtist.n + "（" + d.topArtist.c + " 次）";
+    }
+    if (d.topSong) {
+      $("favSong").hidden = false;
+      $("favSong").textContent = "最常回放 · 《" + d.topSong.n + "》" +
+        (d.topSong.a ? d.topSong.a : "") + "（" + d.topSong.c + " 次）";
+    }
+
+    if (d.periods) {
+      $("periods").hidden = false;
+      var rows = $("periodRows");
+      rows.textContent = "";
+      d.periods.forEach(function (pct, i) {
+        var row = document.createElement("div");
+        row.className = "prow";
+        var pl = document.createElement("span");
+        pl.className = "pl";
+        pl.textContent = PERIOD_LABELS[i];
+        var track = document.createElement("div");
+        track.className = "track";
+        var fill = document.createElement("div");
+        fill.className = "fill" + (i === 3 ? " night" : "");
+        track.appendChild(fill);
+        var pv = document.createElement("span");
+        pv.className = "pv";
+        pv.textContent = pct + "%";
+        row.appendChild(pl);
+        row.appendChild(track);
+        row.appendChild(pv);
+        rows.appendChild(row);
+        requestAnimationFrame(function () {
+          fill.style.width = pct + "%";
+        });
+      });
+    }
+  }
+
+  function loadByCode(code) {
+    showState("正在打开足迹卡…", "按口令 " + code + " 向官网取这份摘要。");
+    fetch("/api/share?code=" + encodeURIComponent(code))
+      .then(function (r) {
+        if (!r.ok) throw new Error("http_" + r.status);
+        return r.json();
+      })
+      .then(function (body) {
+        var d = decodePayload(body && body.payload);
+        if (!d) throw new Error("bad_payload");
+        render(d);
+      })
+      .catch(function () {
+        showState(
+          "口令不存在或已过期",
+          "足迹口令 30 天内有效，过期后摘要会自动从官网消失。" +
+            "让朋友重新生成一条分享链接或新口令发你；" +
+            "也可以先下载 Flyme Music，生成你自己的听歌足迹。"
+        );
+      });
+  }
+
+  // 长链：#d=<base64url 摘要>（片段不发给服务器）；口令短链：#c=<6 位口令>
+  // 兼容 ?d= / ?c= / ?code=（部分聊天软件会改写链接，两种都认）。
+  function params() {
+    var out = {};
+    [location.search.slice(1), location.hash.slice(1)].forEach(function (s) {
+      s.split("&").forEach(function (kv) {
+        var i = kv.indexOf("=");
+        if (i > 0) out[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1));
+      });
+    });
+    return out;
+  }
+
+  var p = params();
+  // 已装 App：打开按钮带上同一份足迹深链（摘要/口令），
+  // 在 App 内看卡；无数据时只打开 App（口径见 UnifiedShare.kt）
+  (function () {
+    var btn = $("openAppBtn");
+    if (!btn) return;
+    if (p.d) {
+      btn.href = "flymemusic://footprint?d=" + encodeURIComponent(p.d);
+    } else if (CODE_RE.test(String(p.c || p.code || "").toUpperCase())) {
+      btn.href = "flymemusic://footprint?c=" +
+        String(p.c || p.code).toUpperCase();
+    }
+  })();
+  var code = String(p.c || p.code || "").toUpperCase();
+  if (p.d) {
+    try {
+      var d = decodePayload(p.d);
+      if (!d) throw new Error("bad_payload");
+      render(d);
+    } catch (e) {
+      showState(
+        "这条链接里的足迹数据不完整",
+        "链接可能在转发时被截断了。让朋友重新复制完整链接，" +
+          "或发 6 位足迹口令给你，在下面输入查看。"
+      );
+    }
+  } else if (CODE_RE.test(code)) {
+    loadByCode(code);
+  } else {
+    showState(
+      "这里是听歌足迹分享页",
+      "朋友把足迹链接或 6 位口令发给你，点开就能看到他的音乐人格、" +
+        "累计聆听和最爱歌手。没有链接的话，在下面输入口令，"
+        + "或下载 Flyme Music 生成你自己的。"
+    );
+  }
+
+  $("codeForm").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var v = $("codeInput").value.trim().toUpperCase();
+    if (!CODE_RE.test(v)) {
+      showState(
+        "口令格式不对",
+        "足迹口令是 6 位字母或数字（不含 I、L、O、0、1），核对后再输入。"
+      );
+      return;
+    }
+    history.replaceState(null, "", "#c=" + v);
+    loadByCode(v);
+  });
+
+  // 下载按钮指向最新版 APK 直链（与首页/worker 落地页同一逻辑，
+  // 取不到保持首页下载区，不写死版本号）。
+  fetch("/version.json")
+    .then(function (r) { return r.json(); })
+    .then(function (v) {
+      if (v && v.apkUrl) $("dlBtn").href = v.apkUrl;
+    })
+    .catch(function () {});
+})();
+</script>
+</body>
+</html>

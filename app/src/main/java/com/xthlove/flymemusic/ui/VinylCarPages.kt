@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -90,7 +92,7 @@ fun VinylEffectPage(vm: AppViewModel) {
             Text(
                 "给歌曲叠上黑胶唱片的盘面噼啪声，并把高频滚降做旧，" +
                     "听老歌更有年代感。噪声是本机实时合成的，不是录音素材。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
@@ -111,7 +113,7 @@ fun VinylEffectPage(vm: AppViewModel) {
                     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "做旧强度", fontSize = 16.sp, lineHeight = 20.sp,
+                                "做旧强度", style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 modifier = Modifier.weight(1f),
                             )
@@ -121,11 +123,14 @@ fun VinylEffectPage(vm: AppViewModel) {
                                     intensity < 0.72f -> "中 · 像旧唱片"
                                     else -> "重 · 划痕感明显"
                                 },
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                             )
                         }
                         Slider(
                             value = intensity,
+                            modifier = Modifier.a11ySlider(
+                                "黑胶效果强度", "${(intensity * 100).toInt()}%",
+                            ),
                             onValueChange = { v ->
                                 intensity = v
                                 // 拖动中只改音频状态即时试听，松手才落盘
@@ -140,19 +145,14 @@ fun VinylEffectPage(vm: AppViewModel) {
                                 activeTrackColor = c.ink,
                                 inactiveTrackColor = c.inset,
                             ),
-                            modifier = Modifier.semantics {
-                                contentDescription = "黑胶做旧强度"
-                            },
                         )
                         Row(Modifier.fillMaxWidth()) {
                             Text(
-                                "高频更亮 · 噼啪稀疏", fontSize = 12.sp,
-                                lineHeight = 16.sp, color = c.ink3,
+                                "高频更亮 · 噼啪稀疏", style = FlymeType.micro, color = c.ink3,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                "高频更闷 · 噼啪密集", fontSize = 12.sp,
-                                lineHeight = 16.sp, color = c.ink3,
+                                "高频更闷 · 噼啪密集", style = FlymeType.micro, color = c.ink3,
                             )
                         }
                         Spacer(Modifier.height(12.dp))
@@ -197,13 +197,13 @@ fun VinylEffectPage(vm: AppViewModel) {
                         Text(
                             "当前歌曲：《${cur.name}》${cur.artistText}" +
                                 if (playerState.isPlaying) " · 播放中" else " · 已暂停",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     } else {
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "现在没有正在播放的歌曲，先播一首老歌再回来调强度。",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     }
                 }
@@ -213,7 +213,8 @@ fun VinylEffectPage(vm: AppViewModel) {
 }
 
 /**
- * 44. 车载大字模式：只留歌名/歌手、上一首/播放/下一首、收藏，
+ * 44. 车载大字模式：歌名/歌手、上一首/播放/下一首、收藏、
+ * 语音点歌/控制（CarVoiceBar，系统识别+文本降级），
  * 按钮 88–128dp、间距拉开防误触；可锁定（锁定后收藏与退出
  * 隐藏，长按锁图标解锁，颠簸时不会误退）。进入时保持屏幕常亮，
  * 退出恢复。不是 Android Auto 界面，是手机支架场景的大字页；
@@ -241,14 +242,15 @@ fun CarModePage(vm: AppViewModel) {
     }
 
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 20.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
             .padding(top = 12.dp, bottom = 24.dp),
     ) {
         // 顶栏：退出与锁定，离主按钮区远，防误触
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (!locked) {
                 Box(
-                    Modifier.size(64.dp).clip(RoundedCornerShape(20.dp))
+                    Modifier.size(64.dp).clip(RoundedCornerShape(FlymeTokens.radiusInner))
                         .background(c.inset)
                         .combinedClickable(
                             onClick = {
@@ -268,12 +270,12 @@ fun CarModePage(vm: AppViewModel) {
             Spacer(Modifier.weight(1f))
             Text(
                 if (locked) "已锁定 · 长按锁解锁" else "车载大字",
-                fontSize = 18.sp, lineHeight = 24.sp,
+                style = FlymeType.title,
                 fontWeight = FontWeight.SemiBold, color = c.ink2,
             )
             Spacer(Modifier.weight(1f))
             Box(
-                Modifier.size(64.dp).clip(RoundedCornerShape(20.dp))
+                Modifier.size(64.dp).clip(RoundedCornerShape(FlymeTokens.radiusInner))
                     .background(c.inset)
                     .combinedClickable(
                         onClick = { if (!locked) locked = true },
@@ -292,13 +294,13 @@ fun CarModePage(vm: AppViewModel) {
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(20.dp))
 
         // 歌名区：大字、居中、两行封顶
         if (track == null) {
             Text(
                 "还没有在播的歌",
-                fontSize = 34.sp, lineHeight = 42.sp,
+                style = FlymeType.display,
                 fontWeight = FontWeight.Bold, color = c.ink,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -306,7 +308,7 @@ fun CarModePage(vm: AppViewModel) {
             Spacer(Modifier.height(10.dp))
             Text(
                 "先在发现页选一首歌播放，再回来用大字模式",
-                fontSize = 18.sp, lineHeight = 24.sp, color = c.ink2,
+                style = FlymeType.title, color = c.ink2,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -328,7 +330,7 @@ fun CarModePage(vm: AppViewModel) {
             Spacer(Modifier.height(8.dp))
             Text(
                 track.artistText,
-                fontSize = 22.sp, lineHeight = 28.sp, color = c.ink2,
+                style = FlymeType.titleLarge, color = c.ink2,
                 textAlign = TextAlign.Center, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
@@ -339,7 +341,7 @@ fun CarModePage(vm: AppViewModel) {
             Text(
                 "${formatDuration(state.positionMs)} / ${formatDuration(dur)}" +
                     if (state.loading) " · 加载中" else "",
-                fontSize = 20.sp, lineHeight = 26.sp, color = c.ink3,
+                style = FlymeType.sheetTitle, color = c.ink3,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -347,18 +349,18 @@ fun CarModePage(vm: AppViewModel) {
                 Spacer(Modifier.height(10.dp))
                 Box(
                     Modifier.fillMaxWidth().height(8.dp)
-                        .clip(RoundedCornerShape(999.dp)).background(c.inset),
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset),
                 ) {
                     val frac = (state.positionMs.toFloat() / dur).coerceIn(0f, 1f)
                     Box(
                         Modifier.fillMaxWidth(frac).height(8.dp)
-                            .clip(RoundedCornerShape(999.dp)).background(c.ink),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.ink),
                     )
                 }
             }
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(24.dp))
 
         // 主按钮区：上一首 / 播放 / 下一首，间距 20dp 防连误触
         Row(
@@ -395,7 +397,7 @@ fun CarModePage(vm: AppViewModel) {
         if (!locked && track != null) {
             Row(
                 Modifier.fillMaxWidth().height(76.dp)
-                    .clip(RoundedCornerShape(24.dp)).background(c.inset)
+                    .clip(RoundedCornerShape(FlymeTokens.radiusCard)).background(c.inset)
                     .combinedClickable(onClick = {
                         val nowFav = vm.store.toggleFavorite(track)
                         vm.toast(if (nowFav) "已收藏" else "已取消收藏")
@@ -418,7 +420,7 @@ fun CarModePage(vm: AppViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Text(
                     if (isFav) "已收藏" else "收藏这首歌",
-                    fontSize = 22.sp, lineHeight = 28.sp,
+                    style = FlymeType.titleLarge,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                 )
             }
@@ -426,6 +428,12 @@ fun CarModePage(vm: AppViewModel) {
             // 占位保持布局不跳动
             Spacer(Modifier.height(76.dp))
         }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 语音点歌/控制：锁定时也保留（驾驶中主要交互），
+        // 无识别服务/无权限时自动降级打字（见 CarVoice.kt）
+        CarVoiceBar(vm)
 
         Spacer(Modifier.height(14.dp))
         BatchBNote(

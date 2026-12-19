@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小组件深色配色 -->
+    <color name="widget_bg_color">#1C1C20</color>
+    <color name="widget_title">#FFFFFF</color>
+    <color name="widget_sub">#CCFFFFFF</color>
+    <color name="widget_faint">#99FFFFFF</color>
+    <color name="widget_btn_bg_color">#FFFFFF</color>
+</resources>

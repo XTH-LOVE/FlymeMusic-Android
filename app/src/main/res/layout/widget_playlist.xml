@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 歌单直达小组件：收藏/自建歌单/最近播放，点按打开 App 到曲库 -->
+<!-- 歌单小组件（单布局）：收藏/自建歌单/最近播放逐行可点播，
+     配色随深浅色；矮尺寸时代码隐藏靠后的行。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/playlist_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
     <ImageView
+        android:id="@+id/playlist_bg"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:scaleType="fitXY"
@@ -15,47 +17,61 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="16dp">
 
         <TextView
+            android:id="@+id/playlist_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="我的歌单"
-            android:textColor="#111114"
-            android:textSize="18sp"
+            android:textColor="@color/widget_title"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/playlist_fav"
+            android:id="@+id/playlist_row0"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             android:ellipsize="end"
             android:maxLines="1"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
             android:text="♥ 我喜欢的音乐"
-            android:textColor="#111114"
+            android:textColor="@color/widget_title"
             android:textSize="15sp" />
 
         <TextView
-            android:id="@+id/playlist_mine"
+            android:id="@+id/playlist_row1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:ellipsize="end"
-            android:maxLines="2"
-            android:text="还没有自建歌单"
-            android:textColor="#63636A"
+            android:maxLines="1"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:textColor="@color/widget_sub"
             android:textSize="14sp" />
 
         <TextView
-            android:id="@+id/playlist_recent"
+            android:id="@+id/playlist_row2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text=""
-            android:textColor="#63636A"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:textColor="@color/widget_sub"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/playlist_row3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp"
+            android:textColor="@color/widget_faint"
             android:textSize="14sp" />
     </LinearLayout>
 </FrameLayout>

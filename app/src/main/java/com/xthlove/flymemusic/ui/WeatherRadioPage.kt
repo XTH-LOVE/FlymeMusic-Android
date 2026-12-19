@@ -118,7 +118,12 @@ fun WeatherRadioPage(vm: AppViewModel) {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         if (grants.values.any { it }) locate()
-        else message = "没给定位权限，没关系——在下面手动搜城市一样用"
+        else {
+            message = "没给定位权限，没关系——在下面手动搜城市一样用"
+            vm.toastWithAction("定位权限未开启", "去系统设置") {
+                openAppSettings(context)
+            }
+        }
     }
 
     // 进页面先用上次城市刷新
@@ -161,7 +166,7 @@ fun WeatherRadioPage(vm: AppViewModel) {
             SubPageHeader(vm, "天气电台")
             Text(
                 "按你这里的真实天气配歌，生成队列直接开播。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -171,14 +176,14 @@ fun WeatherRadioPage(vm: AppViewModel) {
                     if (w == null) {
                         Text(
                             if (loadingWeather) "正在获取天气…" else "先告诉我你在哪",
-                            fontSize = 18.sp, lineHeight = 23.sp,
+                            style = FlymeType.title,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                         )
                         Spacer(Modifier.height(6.dp))
                         CreativeNote("定位只用来查天气，不上传、不保存轨迹；也可以手动选城市。")
                     } else {
                         Text(
-                            w.placeLabel, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink2,
+                            w.placeLabel, style = FlymeType.body, color = c.ink2,
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.Bottom) {
@@ -191,7 +196,7 @@ fun WeatherRadioPage(vm: AppViewModel) {
                             Column(Modifier.padding(bottom = 8.dp)) {
                                 Text(
                                     w.condition + if (w.isDay) " · 白天" else " · 夜晚",
-                                    fontSize = 17.sp, lineHeight = 22.sp,
+                                    style = FlymeType.cardTitle,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 Text(
@@ -200,21 +205,21 @@ fun WeatherRadioPage(vm: AppViewModel) {
                                         + if (w.precipitationMm > 0) {
                                             " · 降水 ${w.precipitationMm} mm"
                                         } else "",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                 )
                             }
                         }
                         if (w.observedAt.isNotBlank()) {
                             Text(
-                                "观测时间 ${w.observedAt.replace('T', ' ')} · Open-Meteo",
-                                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                                "观测时间 ${w.observedAt.replace('T', ' ')} · 天气服务",
+                                style = FlymeType.micro, color = c.ink3,
                             )
                         }
                         Spacer(Modifier.height(12.dp))
                         val moods = WeatherApi.moodKeywords(w)
                         Text(
                             "配歌方向：" + moods.joinToString(" · ") { it.first },
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     }
                 }
@@ -225,18 +230,12 @@ fun WeatherRadioPage(vm: AppViewModel) {
                 InkPillButton(if (loadingWeather) "定位中…" else "用我的位置") {
                     val granted = ContextCompat.checkSelfPermission(
                         context, Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ) == PackageManager.PERMISSION_GRANTED ||
-                        ContextCompat.checkSelfPermission(
-                            context, Manifest.permission.ACCESS_FINE_LOCATION,
-                        ) == PackageManager.PERMISSION_GRANTED
+                    ) == PackageManager.PERMISSION_GRANTED
                     scope.launch {
                         // 系统功能首次确认：确认后才申请定位权限
                         if (vm.confirmSystemFirstUse(SystemGates.LOCATION, granted)) {
                             if (granted) locate() else permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                ),
+                                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION),
                             )
                         } else {
                             message = systemGateDeclinedText(SystemGates.LOCATION)
@@ -295,10 +294,10 @@ fun WeatherRadioPage(vm: AppViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                place.label, fontSize = 15.sp, lineHeight = 20.sp, color = c.ink,
+                                place.label, style = FlymeType.body, color = c.ink,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+                            Text("›", style = FlymeType.titleLarge, color = c.ink3)
                         }
                     }
                 }
@@ -306,7 +305,7 @@ fun WeatherRadioPage(vm: AppViewModel) {
 
             if (message != null) {
                 Spacer(Modifier.height(12.dp))
-                Text(message!!, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                Text(friendlyErrorMessage(message), style = FlymeType.caption, color = c.warn)
             }
 
             if (queue.isNotEmpty()) {
@@ -316,11 +315,11 @@ fun WeatherRadioPage(vm: AppViewModel) {
                         CreativeSectionTitle("天气队列", "${queue.size} 首")
                     }
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
+                        Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset)
                             .flymeClickable("换一批") { generateAndPlay(autoPlay = false) }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
-                        Text("换一批", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink)
+                        Text("换一批", style = FlymeType.caption, color = c.ink)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -329,9 +328,9 @@ fun WeatherRadioPage(vm: AppViewModel) {
 
             Spacer(Modifier.height(14.dp))
             CreativeNote(
-                "天气数据来自 Open-Meteo（免 Key 公开接口）；配歌是把天气"
+                "天气数据来自公开天气服务；配歌是把天气"
                     + "映射成氛围关键词后在本 App 音源里真实搜索，不是平台"
-                    + "的天气歌单。定位坐标只发给 Open-Meteo 查天气。",
+                    + "的天气歌单。定位坐标只发给天气服务查天气。",
             )
         }
     }

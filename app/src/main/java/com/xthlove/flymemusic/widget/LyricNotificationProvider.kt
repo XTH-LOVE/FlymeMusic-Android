@@ -21,7 +21,9 @@ import org.json.JSONObject
  *
  * 1. 锁屏歌词：把通知第二行换成当前歌词行、歌手移到 subText。
  *    歌词行变化时经 [NowPlayingBridge.notificationRefresher] 主动
- *    刷新通知。锁屏上最终怎么排版由系统决定（部分 ROM 只显示
+ *    刷新通知。歌词为空/快照失效时显式清除歌词 extras 并恢复
+ *    歌手行（刷新复用上一版通知对象，只跳过写入会串歌残留）。
+ *    锁屏上最终怎么排版由系统决定（部分 ROM 只显示
  *    标题+歌手），这里保证数据真实送达，不保证每台机器都露出来。
  *
  * 2. HyperOS 焦点通知 / 超级岛：按小米公开规范往 extras 写
@@ -46,6 +48,11 @@ class LyricNotificationProvider(
     @Volatile private var lastActionFactory: MediaNotification.ActionFactory? = null
     @Volatile private var lastCallback: MediaNotification.Provider.Callback? = null
     private var focusSequence = 0L
+    /** 上一版已发通知：歌词行变化只改 extras 重发，不全量重建。 */
+    @Volatile private var lastNotification: MediaNotification? = null
+    /** 封面 Icon 缓存（按 URL）：逐行刷新不反复解码封面位图。 */
+    @Volatile private var cachedCoverUrl: String = ""
+    @Volatile private var cachedCoverIcon: Icon? = null
 
     init {
         NowPlayingBridge.notificationRefresher = { refresh() }
@@ -69,7 +76,9 @@ class LyricNotificationProvider(
             }
         }
         val base = delegate.createNotification(session, customLayout, actionFactory, wrapped)
-        return decorate(session, base)
+        val decorated = decorate(session, base)
+        lastNotification = decorated
+        return decorated
     }
 
     /**
@@ -77,12 +86,65 @@ class LyricNotificationProvider(
      * 不重建通知：NotificationCompat.Builder(context, notification)
      * 识别不了 MediaStyle 模板，重建会丢媒体控制样式。
      */
+    /**
+     * 清掉歌词行 extras 并恢复歌手行。刷新复用的是上一版通知对象，
+     * 只「不写新歌词」会让上一首/上一行的歌词残留在锁屏上（串歌），
+     * 所以空歌词时必须显式清：EXTRA_TEXT 恢复为歌手（委托通知默认
+     * 第二行就是歌手）、EXTRA_SUB_TEXT / EXTRA_BIG_TEXT 直接移除。
+     * [artist] 为空时连 EXTRA_TEXT 一并移除，不留空白行占位。
+     */
+    private fun clearLyricExtras(notification: Notification, artist: String) {
+        val extras = notification.extras
+        if (artist.isNotBlank()) {
+            extras.putCharSequence(Notification.EXTRA_TEXT, artist)
+        } else {
+            extras.remove(Notification.EXTRA_TEXT)
+        }
+        extras.remove(Notification.EXTRA_SUB_TEXT)
+        extras.remove(Notification.EXTRA_BIG_TEXT)
+    }
+
+    /** 清掉小米焦点/超级岛 extras（快照失效时防岛上残留上一首）。 */
+    private fun clearFocusExtras(notification: Notification) {
+        notification.extras.remove("miui.focus.param")
+        notification.extras.remove("miui.focus.pics")
+        notification.extras.remove("miui.focus.actions")
+    }
+
+    /** 会话当前曲的歌手（快照不可用/对不上时以播放器元数据为准）。 */
+    private fun sessionArtist(session: MediaSession): String = try {
+        session.player.currentMediaItem?.mediaMetadata?.artist
+            ?.toString()?.trim().orEmpty()
+    } catch (e: Exception) {
+        ""
+    }
+
     private fun decorate(
         session: MediaSession,
         base: MediaNotification,
     ): MediaNotification {
-        val snap = NowPlayingBridge.snapshot ?: return base
-        // 快照与会话当前曲对不上（切歌瞬间）时不装饰，防歌词串歌
+        // 锁屏可见性显式公开 + 媒体类别：部分 ROM（HyperOS 等）
+        // 按 visibility/category 决定锁屏出不出媒体卡，不写死会被
+        // 当普通私密通知藏掉。隐私门只管歌词/歌名内容（见下），
+        // 卡片本身与播放控制必须露出来。
+        try {
+            base.notification.visibility = Notification.VISIBILITY_PUBLIC
+            base.notification.category = Notification.CATEGORY_TRANSPORT
+        } catch (_: Exception) { }
+        // 经隐私门取快照：上锁后锁屏歌词通知不露歌名歌词
+        val snap = NowPlayingBridge.loadSnapshot(context)
+        if (snap == null) {
+            // 无快照：清掉复用通知上可能残留的歌词/岛参数，恢复歌手行
+            return try {
+                clearLyricExtras(base.notification, sessionArtist(session))
+                clearFocusExtras(base.notification)
+                base
+            } catch (e: Exception) {
+                base
+            }
+        }
+        // 快照与会话当前曲对不上（切歌瞬间）时不装饰新歌词，
+        // 并清掉旧歌词残留、按当前曲歌手恢复，防歌词串歌
         val mediaId = try {
             session.player.currentMediaItem?.mediaId
         } catch (e: Exception) {
@@ -90,7 +152,15 @@ class LyricNotificationProvider(
         }
         if (mediaId != null &&
             com.xthlove.flymemusic.player.QueueMapping
-                .trackKeyOfMediaId(mediaId) != snap.trackKey) return base
+                .trackKeyOfMediaId(mediaId) != snap.trackKey) {
+            return try {
+                clearLyricExtras(base.notification, sessionArtist(session))
+                clearFocusExtras(base.notification)
+                base
+            } catch (e: Exception) {
+                base
+            }
+        }
         return try {
             val lyric = snap.lyricLine.trim()
             if (lyric.isNotBlank()) {
@@ -100,8 +170,17 @@ class LyricNotificationProvider(
                 base.notification.extras.putCharSequence(
                     Notification.EXTRA_SUB_TEXT, snap.artist,
                 )
+                base.notification.extras.remove(Notification.EXTRA_BIG_TEXT)
+            } else {
+                // 歌词为空（间奏/无歌词/切歌未加载）：显式清除并恢复歌手行，
+                // 不能只跳过写入——复用的通知对象里还留着上一行歌词
+                clearLyricExtras(
+                    base.notification,
+                    snap.artist.ifBlank { sessionArtist(session) },
+                )
             }
             if (NowPlayingBridge.isXiaomiFamily()) {
+                // 岛参数每版重写：空歌词时 content 回落歌手，不残留旧行
                 injectFocusExtras(base.notification, snap, lyric)
             }
             base
@@ -116,16 +195,26 @@ class LyricNotificationProvider(
         extras: Bundle,
     ): Boolean = delegate.handleCustomCommand(session, action, extras)
 
-    /** 歌词行变化时重发通知（复用上次的会话与按钮工厂）。 */
+    /**
+     * 歌词行变化时刷新通知：复用上一版通知对象只改 extras
+     * （歌词行/焦点参数）后重发同一通知 id——旧版每行歌词都
+     * 走 delegate 全量重建（重新组装 MediaStyle、异步重载封面、
+     * 反复解码岛图），既耗电又可能闪烁。无上一版时才全量建。
+     */
     private fun refresh() {
         val session = lastSession ?: return
         val layout = lastCustomLayout ?: return
         val factory = lastActionFactory ?: return
         val callback = lastCallback ?: return
         try {
-            callback.onNotificationChanged(
-                createNotification(session, layout, factory, callback)
-            )
+            val existing = lastNotification
+            if (existing != null) {
+                callback.onNotificationChanged(decorate(session, existing))
+            } else {
+                callback.onNotificationChanged(
+                    createNotification(session, layout, factory, callback)
+                )
+            }
         } catch (e: Exception) { /* 服务已销毁等，静默 */ }
     }
 
@@ -242,18 +331,29 @@ class LyricNotificationProvider(
         }
     }
 
-    /** 岛图优先用已缓存的封面位图，没有则用 App 音乐图标。 */
+    /** 岛图优先用已缓存的封面位图，没有则用 App 音乐图标。按 URL 缓存 Icon。 */
     private fun coverIcon(snap: NowPlayingSnapshot): Icon {
+        if (snap.coverUrl == cachedCoverUrl) {
+            cachedCoverIcon?.let { return it }
+        }
+        var icon: Icon? = null
         try {
             if (snap.coverUrl.startsWith("http")) {
                 val cache = NowPlayingBridge.coverCacheFile(context, snap.coverUrl)
                 if (cache.exists() && cache.length() > 0) {
                     val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                     val bitmap = BitmapFactory.decodeFile(cache.path, opts)
-                    if (bitmap != null) return Icon.createWithBitmap(bitmap)
+                    if (bitmap != null) icon = Icon.createWithBitmap(bitmap)
                 }
             }
         } catch (e: Exception) { /* 回退图标 */ }
-        return Icon.createWithResource(context, R.drawable.ic_stat_music)
+        val result = icon
+            ?: Icon.createWithResource(context, R.drawable.ic_stat_music)
+        // 只缓存真封面：回退图标可能是封面还没缓存好，下次重试
+        if (icon != null) {
+            cachedCoverUrl = snap.coverUrl
+            cachedCoverIcon = result
+        }
+        return result
     }
 }
