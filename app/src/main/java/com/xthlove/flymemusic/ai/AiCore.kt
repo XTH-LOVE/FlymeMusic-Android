@@ -6,13 +6,17 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.xthlove.flymemusic.data.Store
 import com.xthlove.flymemusic.data.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,8 +55,20 @@ data class AiModelConfig(
     }
     companion object {
         fun fromJson(o: JSONObject) = AiModelConfig(
-            id = o.optString("id"), name = o.optString("name"),
-            baseUrl = o.optString("baseUrl"), modelId = o.optString("modelId"),
+            // optStringOrEmpty：JSON null 不能变成字面量 "null"——
+            // id="null" 会让 Key 查不到（误报 Key 无效）、
+            // modelId="null" 会让上游报模型不存在，看着像配置被重置。
+            // 旧字段名（base_url/apiBase/model 等）一并兼容迁移。
+            id = o.optStringOrEmpty("id").trim(),
+            name = o.optStringOrEmpty("name")
+                .ifBlank { o.optStringOrEmpty("label") }.trim(),
+            baseUrl = o.optStringOrEmpty("baseUrl")
+                .ifBlank { o.optStringOrEmpty("base_url") }
+                .ifBlank { o.optStringOrEmpty("apiBase") }
+                .ifBlank { o.optStringOrEmpty("url") }.trim(),
+            modelId = o.optStringOrEmpty("modelId")
+                .ifBlank { o.optStringOrEmpty("model") }
+                .ifBlank { o.optStringOrEmpty("modelName") }.trim(),
             temperature = o.optDouble("temperature", 0.8),
             maxTokens = o.optInt("maxTokens", 2048),
             timeoutSec = o.optInt("timeoutSec", 60),
@@ -81,13 +97,80 @@ data class AiModelConfig(
     }
 }
 
+/**
+ * 自定义 Base URL 强制 https：http 会把 API Key 与对话明文发到网络上，
+ * 直接拒绝并给人话提示。唯一例外是本机回环（Ollama 等本地模型，
+ * 流量不出设备）：localhost / 127.0.0.1 / ::1 / 模拟器宿主 10.0.2.2。
+ * 无 scheme 时按 https 补全（旧习惯保留），其它 scheme 一律拒绝。
+ */
+object AiBaseUrl {
+    private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "10.0.2.2")
+
+    private fun hostOf(url: String): String {
+        val afterScheme = url.substringAfter("://", url)
+        val authority = afterScheme.substringBefore('/').substringBefore('?')
+            .substringBefore('#').substringAfterLast('@')
+        return if (authority.startsWith("[")) {
+            authority.substringBefore(']').removePrefix("[")
+        } else {
+            authority.substringBefore(':')
+        }.lowercase()
+    }
+
+    fun isLoopback(url: String): Boolean = hostOf(url.trim()) in LOOPBACK_HOSTS
+
+    /** 校验并规范化；不合法抛 IllegalStateException（message 直接给用户看）。 */
+    fun normalize(raw: String): String {
+        val base = raw.trim().trimEnd('/')
+        if (base.isBlank()) throw IllegalStateException("先填接口地址")
+        if (base.any { it.isWhitespace() }) {
+            throw IllegalStateException("接口地址里不能有空格，检查一下再保存")
+        }
+        val scheme = base.substringBefore("://", "").lowercase()
+        return when {
+            scheme == "https" -> base
+            scheme == "http" && isLoopback(base) -> base
+            scheme == "http" -> throw IllegalStateException(
+                "接口地址必须用 https:// 开头：http 会明文泄露 API Key 和对话内容。" +
+                    "请把地址改成 https:// 再保存" +
+                    "（只有本机 Ollama 的 127.0.0.1/localhost 可以用 http）"
+            )
+            scheme.isNotEmpty() && base.contains("://") -> throw IllegalStateException(
+                "接口地址只支持 https:// 开头，请检查后重新填写"
+            )
+            else -> "https://$base"
+        }
+    }
+
+    /** UI 保存前校验：合法返回 null，不合法返回给用户看的原因。 */
+    fun errorOrNull(raw: String): String? = try {
+        normalize(raw); null
+    } catch (e: IllegalStateException) {
+        e.message
+    }
+}
+
 /** API Key 经 Android Keystore AES-GCM 加密后存 SharedPreferences，不进源码/日志/备份 JSON。 */
 class AiKeyVault(context: Context) {
     private val prefs = context.getSharedPreferences("flyme-ai-keys", Context.MODE_PRIVATE)
 
+    /** 最近一次加密/解密失败原因（给用户看，不静默吞掉）。成功后清除。 */
+    @Volatile var lastError: String? = null
+        private set
+
+    /** 串行化 Keystore 操作：并发首填时两个线程各生成一把密钥会互相覆盖。 */
+    private val lock = Any()
+
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        // 别名已存在但条目取不出（系统密钥库暂时异常/条目类型不对）时
+        // 绝不能 generateKey 同别名——那会覆盖旧密钥，让所有已存的
+        // Key 密文永久解不开（表现为「Key 明明是好的却老要重新导入」）。
+        // 只有别名确实不存在（首次使用）才生成。
+        if (ks.containsAlias(ALIAS)) {
+            throw IllegalStateException("系统密钥库暂时读不出加密密钥")
+        }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(
@@ -100,33 +183,90 @@ class AiKeyVault(context: Context) {
         return gen.generateKey()
     }
 
-    fun put(configId: String, apiKey: String) {
-        if (apiKey.isBlank()) { prefs.edit().remove(configId).apply(); return }
+    /**
+     * 加密保存 Key。返回是否成功：失败绝不明文落盘，也绝不静默——
+     * 调用方必须把 [lastError] 提示给用户（旧版吞掉异常，用户以为
+     * 已保存，之后请求一直无 Key/401 还找不到原因）。
+     */
+    fun put(configId: String, apiKey: String): Boolean = synchronized(lock) {
+        // 粘贴常带首尾空格/换行：带空格的 Key 发出去必 401，
+        // 用户还以为 Key 本身坏了。存之前先 trim。
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            prefs.edit().remove(configId).commit()
+            lastError = null
+            return true
+        }
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
-            val enc = cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8))
+            val enc = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
             val stored = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
                 Base64.encodeToString(enc, Base64.NO_WRAP)
-            prefs.edit().putString(configId, stored).apply()
-        } catch (e: Exception) { /* 加密失败宁可不存，不明文落盘 */ }
+            val committed = prefs.edit().putString(configId, stored).commit()
+            if (!committed) {
+                lastError = "API Key 保存失败（本机存储写入失败），没有保存，请重试"
+                return false
+            }
+            lastError = null
+            true
+        } catch (e: Exception) {
+            lastError = "API Key 加密保存失败，没有保存（不会明文保存），" +
+                "请重试；反复失败请重启 App 后再填"
+            false
+        }
     }
 
-    fun get(configId: String): String {
-        val stored = prefs.getString(configId, null) ?: return ""
-        return try {
-            val (ivB64, encB64) = stored.split(":", limit = 2)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE, key(),
-                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP)),
-            )
-            String(cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP)), Charsets.UTF_8)
-        } catch (e: Exception) { "" }
+    fun hasStored(configId: String): Boolean =
+        prefs.getString(configId, null)?.isNotBlank() == true
+
+    fun get(configId: String): String = synchronized(lock) {
+        val stored = prefs.getString(configId, null)?.takeIf { it.isNotBlank() }
+            ?: return ""
+        // Keystore 在开机后/锁屏切换等时刻会偶发暂时失败：重试一次，
+        // 且无论成败都绝不删除已存密文——删了才是真丢 Key。
+        var lastFailure: Exception? = null
+        repeat(2) {
+            try {
+                val parts = stored.split(":", limit = 2)
+                require(parts.size == 2) { "stored key format" }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE, key(),
+                    GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)),
+                )
+                val plain = String(
+                    cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)),
+                    Charsets.UTF_8,
+                )
+                lastError = null
+                return plain.trim()
+            } catch (e: Exception) {
+                lastFailure = e
+            }
+        }
+        // 区分「密文真解不开」与「暂时读不出」：前者（GCM 校验失败/
+        // 格式损坏）才需要重填；后者原 Key 还在，明说不用重新导入，
+        // 免得用户反复粘贴一把本来就好的 Key。
+        val undecryptable = lastFailure is javax.crypto.AEADBadTagException ||
+            lastFailure is javax.crypto.BadPaddingException ||
+            lastFailure is IllegalArgumentException
+        lastError = if (undecryptable) {
+            "已保存的 API Key 解密失败（可能换过设备、恢复过备份或系统密钥失效），" +
+                "请在模型管理里重新填写一次 Key；已选模型不用重选"
+        } else {
+            "已保存的 API Key 暂时读不出来（系统密钥库忙），原 Key 还在、" +
+                "不用重新导入，稍等一下再试；反复出现请重启 App"
+        }
+        ""
     }
 
-    fun remove(configId: String) { prefs.edit().remove(configId).apply() }
-    fun clearAll() { prefs.edit().clear().apply() }
+    fun remove(configId: String) {
+        synchronized(lock) { prefs.edit().remove(configId).commit() }
+    }
+    fun clearAll() {
+        synchronized(lock) { prefs.edit().clear().commit() }
+    }
 
     private companion object { const val ALIAS = "flyme-ai-key-v1" }
 }
@@ -187,6 +327,27 @@ data class AiPendingAction(
     }
 }
 
+/** 一次工具调用产出的歌曲卡片组（多工具各一张卡，不互相覆盖）。 */
+data class AiTrackGroup(
+    val title: String,
+    val tracks: List<Track>,
+) {
+    fun toJson() = JSONObject().apply {
+        put("title", title)
+        put("tracks", JSONArray(tracks.map { it.toJson() }))
+    }
+    companion object {
+        fun fromJson(o: JSONObject): AiTrackGroup {
+            val arr = o.optJSONArray("tracks")
+            val list = mutableListOf<Track>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                list.add(Track.fromJson(arr.getJSONObject(i)))
+            }
+            return AiTrackGroup(o.optString("title", "歌曲"), list)
+        }
+    }
+}
+
 data class AiMsg(
     val id: String,
     val role: String, // user / assistant
@@ -200,6 +361,18 @@ data class AiMsg(
     /** 是否推荐类回复（显示喜欢/不喜欢/换一批反馈行）。 */
     var isRecommendation: Boolean = false,
     val at: Long = System.currentTimeMillis(),
+    /** 多工具卡片：每组一张卡；tracks 为全部歌曲合并视图（兼容旧逻辑）。 */
+    val trackGroups: MutableList<AiTrackGroup> = mutableListOf(),
+    /** 多个歌单预览（preview 为第一份的兼容镜像）。 */
+    val previews: MutableList<AiPlaylistPreview> = mutableListOf(),
+    /** 多个待确认操作（pending 为第一份的兼容镜像）。 */
+    val pendings: MutableList<AiPendingAction> = mutableListOf(),
+    /**
+     * 用户附图 data URL（仅内存保留供「重新生成」复用，不落盘——
+     * base64 进对话 JSON 会撑爆存储；重启后 hasImage 仍在但原图不在，
+     * 重新生成会如实按纯文本重发）。
+     */
+    var imageDataUrl: String? = null,
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("role", role); put("text", text); put("at", at)
@@ -208,21 +381,46 @@ data class AiMsg(
         if (tracks.isNotEmpty()) put("tracks", JSONArray(tracks.map { it.toJson() }))
         preview?.let { put("preview", it.toJson()) }
         pending?.let { put("pending", it.toJson()) }
+        if (trackGroups.isNotEmpty()) {
+            put("trackGroups", JSONArray(trackGroups.map { it.toJson() }))
+        }
+        if (previews.isNotEmpty()) {
+            put("previews", JSONArray(previews.map { it.toJson() }))
+        }
+        if (pendings.isNotEmpty()) {
+            put("pendings", JSONArray(pendings.map { it.toJson() }))
+        }
     }
     companion object {
         fun fromJson(o: JSONObject): AiMsg {
             val arr = o.optJSONArray("tracks")
             val list = mutableListOf<Track>()
             if (arr != null) for (i in 0 until arr.length()) list.add(Track.fromJson(arr.getJSONObject(i)))
+            val preview = o.optJSONObject("preview")
+                ?.let { AiPlaylistPreview.fromJson(it) }
+            val pending = o.optJSONObject("pending")
+                ?.let { AiPendingAction.fromJson(it) }
+            fun <T> parseList(key: String, parse: (JSONObject) -> T): MutableList<T> {
+                val a = o.optJSONArray(key) ?: return mutableListOf()
+                return (0 until a.length()).map { parse(a.getJSONObject(it)) }
+                    .toMutableList()
+            }
+            val previews = parseList("previews") { AiPlaylistPreview.fromJson(it) }
+            if (previews.isEmpty() && preview != null) previews.add(preview)
+            val pendings = parseList("pendings") { AiPendingAction.fromJson(it) }
+            if (pendings.isEmpty() && pending != null) pendings.add(pending)
             return AiMsg(
                 id = o.optString("id"), role = o.optString("role", "assistant"),
                 text = o.optString("text"), tracks = list,
-                preview = o.optJSONObject("preview")?.let { AiPlaylistPreview.fromJson(it) },
-                pending = o.optJSONObject("pending")?.let { AiPendingAction.fromJson(it) },
+                preview = previews.firstOrNull() ?: preview,
+                pending = pendings.firstOrNull() ?: pending,
                 error = o.optString("error").ifBlank { null },
                 hasImage = o.optBoolean("hasImage"),
                 isRecommendation = o.optBoolean("isRecommendation"),
                 at = o.optLong("at"),
+                trackGroups = parseList("trackGroups") { AiTrackGroup.fromJson(it) },
+                previews = previews,
+                pendings = pendings,
             )
         }
     }
@@ -260,51 +458,140 @@ class AiStore(private val store: Store, context: Context) {
     private val _configs = MutableStateFlow(loadConfigs())
     val configs: StateFlow<List<AiModelConfig>> = _configs
     private val _activeId = MutableStateFlow(
-        store.getString("aiActiveConfigId", AiModelConfig.BUILTIN.id),
+        store.getString("aiActiveConfigId", AiModelConfig.BUILTIN.id)
+            .trim().ifBlank { AiModelConfig.BUILTIN.id },
     )
     val activeId: StateFlow<String> = _activeId
+
+    // 上次与 Store 对齐过的原文：Store 被备份恢复/同步回写整库替换后，
+    // 内存里的旧列表不能继续当真相、更不能在下次保存时把新数据冲掉。
+    @Volatile private var alignedConfigsRaw: String =
+        store.getString("aiConfigsV1", "")
+    @Volatile private var alignedActiveRaw: String = _activeId.value
+
     val active: AiModelConfig
-        get() = _configs.value.firstOrNull { it.id == _activeId.value }
-            ?: _configs.value.first()
+        get() {
+            refreshFromStore()
+            return _configs.value.firstOrNull { it.id == _activeId.value }
+                // 选中 id 对不上任何配置（恢复/迁移异常）时不悄悄
+                // 重置回云端：优先用用户自配且已选好模型的那个，
+                // 且不改写已存的选中 id，配置回来即自动恢复。
+                ?: _configs.value.firstOrNull { !it.builtin && it.modelId.isNotBlank() }
+                ?: _configs.value.first()
+        }
+
+    /** Store 原文变了（恢复/同步/另一实例写入）就重新对齐内存。 */
+    fun refreshFromStore() {
+        val raw = store.getString("aiConfigsV1", "")
+        val activeRaw = store.getString("aiActiveConfigId", AiModelConfig.BUILTIN.id)
+            .trim().ifBlank { AiModelConfig.BUILTIN.id }
+        if (raw != alignedConfigsRaw) {
+            alignedConfigsRaw = raw
+            _configs.value = loadConfigs()
+        }
+        if (activeRaw != alignedActiveRaw) {
+            alignedActiveRaw = activeRaw
+            _activeId.value = activeRaw
+        }
+    }
 
     private fun loadConfigs(): List<AiModelConfig> {
         val raw = store.getString("aiConfigsV1", "")
-        val list = mutableListOf<AiModelConfig>()
+        val byId = LinkedHashMap<String, AiModelConfig>()
         if (raw.isNotBlank()) {
-            try {
-                val arr = JSONArray(raw)
-                for (i in 0 until arr.length()) list.add(AiModelConfig.fromJson(arr.getJSONObject(i)))
-            } catch (e: Exception) { /* 损坏则回退默认 */ }
+            val arr = try {
+                JSONArray(raw)
+            } catch (e: Exception) {
+                // 整段解析不了也不能直接丢：先把原文留一份副本，
+                // 之后任何 saveConfigs 都不会把可恢复的数据彻底冲掉。
+                if (store.getString("aiConfigsV1UnreadableBackup", "").isBlank()) {
+                    store.putString("aiConfigsV1UnreadableBackup", raw)
+                }
+                null
+            }
+            if (arr != null) {
+                // 逐条容错：一条损坏/非对象只跳过该条。旧版一条抛错
+                // 整表回退只剩云端，选中模型就「被重置」，
+                // Key 还在保险柜里却对不上任何配置。
+                for (i in 0 until arr.length()) {
+                    val cfg = arr.optJSONObject(i)?.let {
+                        runCatching { AiModelConfig.fromJson(it) }.getOrNull()
+                    } ?: continue
+                    if (cfg.id.isBlank()) continue
+                    // 同 id 重复：后一条覆盖前一条，位置保持首次出现处
+                    byId[cfg.id] = cfg
+                }
+            }
         }
+        val list = byId.values.toMutableList()
         if (list.none { it.builtin }) list.add(0, AiModelConfig.BUILTIN.copy())
         return list
     }
 
-    private fun saveConfigs() {
-        store.putString("aiConfigsV1", JSONArray(_configs.value.map { it.toJson() }).toString())
+    /**
+     * 落盘配置并同步刷盘。Store 普通 putString 走 300ms 合并写，
+     * 进程在这窗口被杀/闪退，配置与选中模型就丢了、Key 却已同步
+     * commit 进保险柜——正是「模型老重置、Key 要重新导入」的来源。
+     * AI 配置是低频关键写，必须 flush 确认。返回是否真落盘。
+     */
+    private fun saveConfigs(): Boolean {
+        val raw = JSONArray(_configs.value.map { it.toJson() }).toString()
+        store.putString("aiConfigsV1", raw)
+        alignedConfigsRaw = raw
         _configs.value = _configs.value.toList()
+        return store.flush()
     }
 
-    fun upsertConfig(cfg: AiModelConfig, apiKey: String?) {
+    /**
+     * 保存模型配置。成功返回 null；失败返回给用户看的原因且不切换
+     * （Base URL 非 https / Key 加密失败 / 落盘失败都不静默）。
+     * apiKey 为 null 或空白 = 保留已存 Key，绝不因留空保存把 Key 删掉；
+     * 草稿里空白的模型名/地址/名称 = 保留原配置值，不重置已选模型。
+     */
+    fun upsertConfig(cfg: AiModelConfig, apiKey: String?): String? {
+        refreshFromStore()
+        val existing = _configs.value.firstOrNull { it.id == cfg.id }
+        val merged = if (existing == null) cfg else cfg.copy(
+            name = cfg.name.ifBlank { existing.name },
+            baseUrl = cfg.baseUrl.ifBlank { existing.baseUrl },
+            modelId = cfg.modelId.ifBlank { existing.modelId },
+        )
+        val normalized = if (merged.builtin) merged else try {
+            merged.copy(baseUrl = AiBaseUrl.normalize(merged.baseUrl))
+        } catch (e: IllegalStateException) {
+            return e.message ?: "接口地址不合法"
+        }
+        if (!apiKey.isNullOrBlank() && !keys.put(normalized.id, apiKey)) {
+            return keys.lastError ?: "API Key 保存失败，没有保存，请重试"
+        }
         val list = _configs.value.toMutableList()
-        val idx = list.indexOfFirst { it.id == cfg.id }
-        if (idx >= 0) list[idx] = cfg else list.add(cfg)
+        val idx = list.indexOfFirst { it.id == normalized.id }
+        if (idx >= 0) list[idx] = normalized else list.add(normalized)
         _configs.value = list
-        if (apiKey != null) keys.put(cfg.id, apiKey)
-        saveConfigs()
+        if (!saveConfigs()) {
+            return "模型配置没能写入本机存储，没有保存成功，请重试" +
+                "（Key 若已填好会保留，不用重新导入）"
+        }
+        return null
     }
 
     fun deleteConfig(id: String) {
         if (id == AiModelConfig.BUILTIN.id) return
+        refreshFromStore()
         _configs.value = _configs.value.filter { it.id != id }
         keys.remove(id)
         if (_activeId.value == id) setActive(AiModelConfig.BUILTIN.id)
         saveConfigs()
     }
 
-    fun setActive(id: String) {
+    /** 切换选中模型并同步落盘；id 不存在则拒绝，不写悬空选中。 */
+    fun setActive(id: String): Boolean {
+        refreshFromStore()
+        if (_configs.value.none { it.id == id }) return false
         _activeId.value = id
+        alignedActiveRaw = id
         store.putString("aiActiveConfigId", id)
+        return store.flush()
     }
 
     // Token 用量：configId -> [prompt, completion, requests]
@@ -346,11 +633,67 @@ class AiStore(private val store: Store, context: Context) {
     fun deleteConversation(id: String) {
         _conversations.value = _conversations.value.filter { it.id != id }
         persistConversations()
+        saveDraft(id, "") // 对话删了草稿一并清，不留孤儿草稿串到新对话
     }
 
     fun clearConversations() {
         _conversations.value = emptyList()
         persistConversations()
+        draftPrefs.edit().clear().apply()
+    }
+
+    // ---------------- 输入草稿（按对话隔离持久化） ----------------
+    // 独立 SharedPreferences：不走 Store.putString，避免每敲几个字就
+    // bump settingsVersion 触发整树重组；也不进备份导出（草稿是临时输入）。
+    // key = 对话 id；尚未落盘的新对话（conversation==null）用固定键，
+    // 首次发送建对话后由页面把该键清空，不会串到别的对话。
+    private val draftPrefs = context.applicationContext
+        .getSharedPreferences("ai-drafts", Context.MODE_PRIVATE)
+
+    private fun draftKey(conversationId: String?): String =
+        conversationId?.takeIf { it.isNotBlank() } ?: "__new__"
+
+    /** 取某对话的草稿（无则空串）。 */
+    fun draftFor(conversationId: String?): String {
+        val raw = draftPrefs.getString(draftKey(conversationId), "") ?: ""
+        if (raw.isBlank()) return ""
+        return try {
+            JSONObject(raw).optString("t")
+        } catch (e: Exception) {
+            raw // 兼容/损坏时按原文返回，不丢用户输入
+        }
+    }
+
+    /** 保存某对话草稿；空文本即删除。封顶条数与单条长度防膨胀。 */
+    fun saveDraft(conversationId: String?, text: String) {
+        val key = draftKey(conversationId)
+        val editor = draftPrefs.edit()
+        if (text.isBlank()) {
+            editor.remove(key).apply()
+            return
+        }
+        val capped = text.take(4_000)
+        if (draftFor(conversationId) == capped) return
+        editor.putString(
+            key,
+            JSONObject().put("t", capped)
+                .put("at", System.currentTimeMillis()).toString(),
+        )
+        // 封顶 50 份：超了删最旧的（按 at；解析失败的按最旧处理）
+        val all = draftPrefs.all
+        if (all.size >= 50) {
+            val sorted = all.entries.sortedBy { (_, v) ->
+                try {
+                    JSONObject(v as? String ?: "").optLong("at")
+                } catch (e: Exception) {
+                    0L
+                }
+            }
+            sorted.take(all.size - 49).forEach { (k, _) ->
+                if (k != key) editor.remove(k)
+            }
+        }
+        editor.apply()
     }
 
     fun renameConversation(id: String, title: String) {
@@ -902,29 +1245,94 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
     @Volatile private var conn: HttpURLConnection? = null
     @Volatile private var cancelled = false
 
+    /**
+     * 本逻辑请求的幂等标记：一个 AiClient 实例只发一轮生成请求，
+     * 标记随请求发出；上游若支持 Idempotency-Key，任何重发都不会
+     * 重复生成/计费。引擎侧同时不再自动重试生成类请求（见 AiEngine）。
+     */
+    private val idempotencyKey: String = java.util.UUID.randomUUID().toString()
+
+    /** 请求总时限（连接+发送+流式接收合计），不是单次 read 的空闲超时。 */
+    private val totalTimeoutMs: Long = cfg.timeoutSec.coerceIn(10, 300) * 1000L
+
     fun cancel() {
         cancelled = true
         try { conn?.disconnect() } catch (e: Exception) { }
     }
 
     private fun endpoint(): String {
-        var base = cfg.baseUrl.trim().trimEnd('/')
-        if (!base.startsWith("http://") && !base.startsWith("https://")) base = "https://$base"
+        // 自定义地址强制 https（本机回环除外），http 直接拒绝并提示
+        val base = AiBaseUrl.normalize(cfg.baseUrl)
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
 
-    private fun open(body: String): HttpURLConnection {
+    private fun remainingMs(deadlineAt: Long): Long =
+        deadlineAt - System.currentTimeMillis()
+
+    private fun checkDeadline(deadlineAt: Long) {
+        if (cancelled) throw CancellationException("已停止生成")
+        if (remainingMs(deadlineAt) <= 0) {
+            try { conn?.disconnect() } catch (e: Exception) { }
+            throw AiHttpException(
+                0,
+                "模型响应超时（总时限 ${totalTimeoutMs / 1000} 秒），" +
+                    "已停止等待，可重试或在模型设置里调大超时",
+            )
+        }
+    }
+
+    /**
+     * 有界读取：总截止 + 响应大小上限。每次底层读前把 readTimeout
+     * 压到剩余总时限，慢速滴流也不能无限拖；超上限立即断开报错，
+     * 不把无界响应读进内存。truncate=true 时只取上限内部分（错误体）。
+     */
+    private fun readBounded(
+        c: HttpURLConnection,
+        input: InputStream,
+        deadlineAt: Long,
+        maxBytes: Int,
+        truncate: Boolean = false,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        val buffered = BufferedInputStream(input)
+        while (true) {
+            checkDeadline(deadlineAt)
+            c.readTimeout = remainingMs(deadlineAt).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+            val n = buffered.read(buf)
+            if (n < 0) break
+            if (out.size() + n > maxBytes) {
+                if (truncate) {
+                    out.write(buf, 0, (maxBytes - out.size()).coerceAtLeast(0))
+                    break
+                }
+                try { c.disconnect() } catch (e: Exception) { }
+                throw AiHttpException(
+                    0,
+                    "模型响应过大（超过 ${maxBytes / 1024 / 1024}MB 上限），已停止接收",
+                )
+            }
+            out.write(buf, 0, n)
+        }
+        checkDeadline(deadlineAt)
+        return out.toByteArray()
+    }
+
+    private fun open(body: String, deadlineAt: Long): HttpURLConnection {
+        checkDeadline(deadlineAt)
         val c = URL(endpoint()).openConnection() as HttpURLConnection
+        conn = c
         c.requestMethod = "POST"
-        c.connectTimeout = 20_000
-        c.readTimeout = cfg.timeoutSec.coerceIn(10, 300) * 1000
+        c.connectTimeout = minOf(20_000L, remainingMs(deadlineAt).coerceAtLeast(1)).toInt()
+        c.readTimeout = remainingMs(deadlineAt).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
         c.doOutput = true
         c.setRequestProperty("Content-Type", "application/json")
         c.setRequestProperty("Accept", if (cfg.stream) "text/event-stream" else "application/json")
+        c.setRequestProperty("Idempotency-Key", idempotencyKey)
         if (apiKey.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $apiKey")
         if (cfg.builtin) c.setRequestProperty("Origin", "tauri://localhost")
         c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        conn = c
+        checkDeadline(deadlineAt)
         return c
     }
 
@@ -951,12 +1359,17 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
                 put("tool_choice", "auto")
             }
         }
-        val c = open(body.toString())
+        val deadlineAt = System.currentTimeMillis() + totalTimeoutMs
+        val c = open(body.toString(), deadlineAt)
         try {
+            checkDeadline(deadlineAt)
             val code = c.responseCode
             if (code !in 200..299) {
                 val errText = c.errorStream?.let {
-                    BufferedReader(InputStreamReader(it, "UTF-8")).use { r -> r.readText() }
+                    String(
+                        readBounded(c, it, deadlineAt, MAX_ERROR_BYTES, truncate = true),
+                        Charsets.UTF_8,
+                    )
                 } ?: ""
                 val detail = try {
                     JSONObject(errText).optJSONObject("error")?.optString("message")
@@ -964,7 +1377,21 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
                 } catch (e: Exception) { errText.take(200) }
                 throw AiHttpException(code, friendlyHttpError(code, detail))
             }
-            if (cfg.stream) parseSse(c, onDelta) else parseJson(c, onDelta)
+            val result = if (cfg.stream) {
+                parseSse(c, onDelta, deadlineAt)
+            } else {
+                parseJson(c, onDelta, deadlineAt)
+            }
+            // 点停止后即使响应已收完也不把结果交回引擎执行工具调用
+            if (cancelled) throw CancellationException("已停止生成")
+            result
+        } catch (e: java.net.SocketTimeoutException) {
+            if (cancelled) throw CancellationException("已停止生成")
+            checkDeadline(deadlineAt) // 到总截止则抛人话超时
+            throw AiHttpException(0, "连接模型超时，检查网络或接口地址后重试")
+        } catch (e: java.io.IOException) {
+            if (cancelled) throw CancellationException("已停止生成")
+            throw e
         } finally {
             try { c.disconnect() } catch (e: Exception) { }
             conn = null
@@ -972,15 +1399,32 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
     }
 
     private fun friendlyHttpError(code: Int, detail: String): String = when (code) {
-        401, 403 -> "API Key 无效或无权限（HTTP $code）${detail.let { if (it.isBlank()) "" else "：$it" }}"
-        404 -> "接口或模型不存在（HTTP 404），检查 Base URL 与 Model ID"
-        429 -> "请求太频繁或额度不足（HTTP 429），稍后再试"
-        in 500..599 -> "模型服务暂时不可用（HTTP $code），稍后再试"
+        // 401 与 403 必须分开说：403 常见于无该模型权限/额度/地区/
+        // 风控，Key 本身可能完全没问题，一律说「Key 无效」会让用户
+        // 反复重新导入一把好 Key。两种情况都不清除已存配置。
+        401 -> "服务商拒绝了这个 Key（HTTP 401）：Key 可能填错、过期或被停用，" +
+            "检查后在模型管理里改一次即可；已选模型保留着，不用重选" +
+            detail.let { if (it.isBlank()) "" else "（服务商说：$it）" }
+        403 -> "服务商拒绝了这次请求（HTTP 403）：常见是这个 Key 没有该模型的权限、" +
+            "额度或地区限制、或被风控，不一定是 Key 填错；已保存的 Key 和模型都保留着" +
+            detail.let { if (it.isBlank()) "" else "（服务商说：$it）" }
+        404 -> "接口或模型不存在（HTTP 404）：检查接口地址与已选模型名，" +
+            "这与 Key 无关，Key 不用重新填"
+        429 -> "请求太频繁或额度不足（HTTP 429），稍后再试；Key 与模型配置都保留着"
+        in 500..599 -> "模型服务暂时不可用（HTTP $code），稍后再试；" +
+            "这是服务商的问题，Key 不用重新填"
         else -> "请求失败（HTTP $code）${detail.let { if (it.isBlank()) "" else "：$it" }}"
     }
 
-    private fun parseJson(c: HttpURLConnection, onDelta: (String) -> Unit): AiCompletion {
-        val text = BufferedReader(InputStreamReader(c.inputStream, "UTF-8")).use { it.readText() }
+    private fun parseJson(
+        c: HttpURLConnection,
+        onDelta: (String) -> Unit,
+        deadlineAt: Long,
+    ): AiCompletion {
+        val text = String(
+            readBounded(c, c.inputStream, deadlineAt, MAX_RESPONSE_BYTES),
+            Charsets.UTF_8,
+        )
         // 上游无视 stream=false 返回 SSE 时也能读
         if (text.trimStart().startsWith("data:")) {
             val parser = AiSseParser(onDelta)
@@ -1023,17 +1467,64 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
         )
     }
 
-    private fun parseSse(c: HttpURLConnection, onDelta: (String) -> Unit): AiCompletion {
+    private fun parseSse(
+        c: HttpURLConnection,
+        onDelta: (String) -> Unit,
+        deadlineAt: Long,
+    ): AiCompletion {
         val parser = AiSseParser(onDelta)
-        // SSE 规范即 UTF-8；InputStreamReader 的解码器会缓冲被 TCP 切开的半截多字节字符，
-        // 不会把半个汉字/emoji 解成替换符。逐行喂解析器，[DONE] 后即停。
-        BufferedReader(InputStreamReader(c.inputStream, "UTF-8")).use { reader ->
-            while (true) {
-                if (cancelled || parser.done) break
-                val line = reader.readLine() ?: break
-                parser.feedLine(line)
+        // 有界逐行读：单行/总量/总时限三重上限。旧版 readLine 无界，
+        // 异常上游发超大行或慢速滴流可把内存/等待拖到无上限。
+        // 按字节切行再 UTF-8 解码，半截多字节字符不会被解成替换符
+        // （行内字节完整才解码，SSE 行本身是完整 UTF-8）。
+        val input = BufferedInputStream(c.inputStream)
+        var totalBytes = 0L
+        val lineBuf = ByteArrayOutputStream()
+        fun feedLineBytes() {
+            val line = String(lineBuf.toByteArray(), Charsets.UTF_8)
+                .trimEnd('\r')
+            lineBuf.reset()
+            parser.feedLine(line)
+        }
+        val chunk = ByteArray(16 * 1024)
+        while (!parser.done) {
+            checkDeadline(deadlineAt)
+            c.readTimeout = remainingMs(deadlineAt)
+                .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+            val n = input.read(chunk)
+            if (n < 0) break
+            totalBytes += n
+            if (totalBytes > MAX_RESPONSE_BYTES) {
+                try { c.disconnect() } catch (e: Exception) { }
+                throw AiHttpException(
+                    0,
+                    "模型响应过大（超过 ${MAX_RESPONSE_BYTES / 1024 / 1024}MB 上限），已停止接收",
+                )
+            }
+            var start = 0
+            for (i in 0 until n) {
+                if (chunk[i] == '\n'.code.toByte()) {
+                    lineBuf.write(chunk, start, i - start)
+                    if (lineBuf.size() > MAX_LINE_BYTES) {
+                        try { c.disconnect() } catch (e: Exception) { }
+                        throw AiHttpException(0, "模型响应单行过大，已停止接收")
+                    }
+                    feedLineBytes()
+                    if (parser.done) break
+                    start = i + 1
+                }
+            }
+            if (parser.done) break
+            if (start < n) {
+                lineBuf.write(chunk, start, n - start)
+                if (lineBuf.size() > MAX_LINE_BYTES) {
+                    try { c.disconnect() } catch (e: Exception) { }
+                    throw AiHttpException(0, "模型响应单行过大，已停止接收")
+                }
             }
         }
+        if (cancelled) throw CancellationException("已停止生成")
+        if (lineBuf.size() > 0 && !parser.done) feedLineBytes()
         return parser.finish()
     }
 
@@ -1054,6 +1545,51 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
     }
 
     companion object {
+        /** 单轮响应总量上限（SSE/JSON 合计）。 */
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        /** SSE 单行上限。 */
+        private const val MAX_LINE_BYTES = 1024 * 1024
+        /** 错误响应体读取上限（超出截断，只取人话 detail）。 */
+        private const val MAX_ERROR_BYTES = 64 * 1024
+        /** 模型列表响应上限与总时限。 */
+        private const val MAX_MODELS_BYTES = 1024 * 1024
+        private const val FETCH_MODELS_DEADLINE_MS = 25_000L
+
+        /**
+         * 解析模型列表响应：兼容 {data:[{id}]}/{models:[{name}]}/
+         * {data:["模型名"]}/顶层数组等形态；解析不了返回空表，
+         * 不把格式差异误判成 Key 无效。字面量 "null" 不算模型名。
+         */
+        private fun parseModelList(text: String): List<String> {
+            val trimmed = text.trim()
+            val arrays = mutableListOf<JSONArray>()
+            when {
+                trimmed.startsWith("[") ->
+                    runCatching { JSONArray(trimmed) }.getOrNull()?.let { arrays += it }
+                trimmed.startsWith("{") -> {
+                    val o = runCatching { JSONObject(trimmed) }.getOrNull()
+                        ?: return emptyList()
+                    o.optJSONArray("data")?.let { arrays += it }
+                    o.optJSONArray("models")?.let { arrays += it }
+                }
+                else -> return emptyList()
+            }
+            val models = mutableListOf<String>()
+            for (arr in arrays) {
+                for (i in 0 until arr.length()) {
+                    val name = when (val item = arr.opt(i)) {
+                        is String -> item
+                        is JSONObject -> item.optStringOrEmpty("id")
+                            .ifBlank { item.optStringOrEmpty("name") }
+                            .ifBlank { item.optStringOrEmpty("model") }
+                        else -> ""
+                    }.trim()
+                    if (name.isNotBlank() && name != "null") models += name
+                }
+            }
+            return models.distinct().sorted()
+        }
+
         /**
          * 自动获取上游模型列表：填好接口地址 + Key 后调用，不用用户手写模型名。
          * 兼容 base 已含 /v1（GET {base}/models）与未含（GET {base}/v1/models，再退 {base}/models）；
@@ -1061,9 +1597,9 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
          */
         suspend fun fetchModels(baseUrl: String, apiKey: String): List<String> =
             withContext(Dispatchers.IO) {
-                var base = baseUrl.trim().trimEnd('/')
-                if (base.isBlank()) throw IllegalStateException("先填接口地址")
-                if (!base.startsWith("http://") && !base.startsWith("https://")) base = "https://$base"
+                // 拉模型列表同样带 Key：强制 https（本机回环除外）
+                val base = AiBaseUrl.normalize(baseUrl)
+                val deadlineAt = System.currentTimeMillis() + FETCH_MODELS_DEADLINE_MS
                 val candidates = mutableListOf<String>()
                 if (base.endsWith("/v1")) candidates += "$base/models"
                 else { candidates += "$base/v1/models"; candidates += "$base/models" }
@@ -1071,53 +1607,106 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
                 if (base.contains("11434") || base.contains("ollama", true)) {
                     candidates += "$root/api/tags"
                 }
-                var lastError = "没能获取到模型列表"
+                // 失败分类：网络失败/地址不对/服务商不给列表，都不等于
+                // Key 无效。只有每个候选地址都被明确 401/403 拒绝，
+                // 才提示 Key/权限问题。任何失败都不清除已存 Key 与
+                // 已选模型（本函数只读，调用方也只展示原因）。
+                var lastError = "没能获取到模型列表，可以手动填写模型名"
+                var authRejections = 0
+                var attempts = 0
                 for (url in candidates) {
+                    val remaining = deadlineAt - System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        lastError = "获取模型列表超时（网络问题，与 Key 无关），" +
+                            "可以手动填写模型名"
+                        break
+                    }
+                    attempts++
                     try {
                         val c = URL(url).openConnection() as HttpURLConnection
-                        c.connectTimeout = 12_000; c.readTimeout = 12_000
+                        val perTry = minOf(12_000L, remaining).toInt()
+                        c.connectTimeout = perTry; c.readTimeout = perTry
                         c.setRequestProperty("Accept", "application/json")
-                        if (apiKey.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $apiKey")
+                        if (apiKey.isNotBlank()) c.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
                         val code = c.responseCode
                         if (code !in 200..299) {
+                            if (code == 401 || code == 403) authRejections++
                             lastError = when (code) {
-                                401, 403 -> "Key 不对或没有权限，检查一下再试"
-                                404 -> "这个地址没有提供模型列表，可以手动填写模型名"
-                                429 -> "请求太频繁，稍等一下再试"
-                                in 500..599 -> "服务商暂时不可用，稍后再试"
-                                else -> "获取失败（HTTP $code），可以手动填写模型名"
+                                401, 403 -> "服务商拒绝了拉取模型列表的请求（HTTP $code）"
+                                404 -> "这个接口地址没有提供模型列表（HTTP 404），" +
+                                    "与 Key 无关，可以手动填写模型名"
+                                429 -> "请求太频繁（HTTP 429），稍等一下再试；" +
+                                    "与 Key 是否有效无关"
+                                in 500..599 -> "服务商暂时不可用（HTTP $code），" +
+                                    "稍后再试；与 Key 无关"
+                                else -> "获取模型列表失败（HTTP $code），" +
+                                    "可以手动填写模型名"
                             }
                             c.disconnect()
-                            if (code == 401 || code == 403) break
+                            // 不因首个候选 401/403 就放弃：地址少写/多写
+                            // /v1 时网关也会回 401，换个候选可能就通，
+                            // Key 本身完全没问题。
                             continue
                         }
-                        val text = BufferedReader(InputStreamReader(c.inputStream, "UTF-8"))
-                            .use { it.readText() }
-                        c.disconnect()
-                        val o = JSONObject(text)
-                        val models = mutableListOf<String>()
-                        o.optJSONArray("data")?.let { arr ->
-                            for (i in 0 until arr.length()) {
-                                arr.optJSONObject(i)?.optString("id")
-                                    ?.takeIf { it.isNotBlank() }?.let { models += it }
+                        // 响应大小上限：超 1MB 视为异常响应，不无界读入
+                        val text = try {
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            BufferedInputStream(c.inputStream).use { input ->
+                                while (true) {
+                                    val left = deadlineAt - System.currentTimeMillis()
+                                    if (left <= 0) {
+                                        throw IllegalStateException("获取模型列表超时")
+                                    }
+                                    c.readTimeout = left.coerceIn(1, 12_000).toInt()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (out.size() + n > MAX_MODELS_BYTES) {
+                                        throw IllegalStateException("模型列表响应过大")
+                                    }
+                                    out.write(buf, 0, n)
+                                }
                             }
+                            String(out.toByteArray(), Charsets.UTF_8)
+                        } finally {
+                            c.disconnect()
                         }
-                        o.optJSONArray("models")?.let { arr ->
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                (item.optString("name").ifBlank { item.optString("id") })
-                                    .takeIf { it.isNotBlank() }?.let { models += it }
-                            }
-                        }
-                        val distinct = models.distinct().sorted()
-                        if (distinct.isNotEmpty()) return@withContext distinct
-                        lastError = "服务商返回了空列表，可以手动填写模型名"
+                        val models = parseModelList(text)
+                        if (models.isNotEmpty()) return@withContext models
+                        lastError = "服务商返回了空的模型列表，可以手动填写模型名；" +
+                            "这不代表 Key 无效"
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: java.net.SocketTimeoutException) {
-                        lastError = "连接超时，检查网络或接口地址"
+                        lastError = "连接服务商超时（网络问题，与 Key 无关），" +
+                            "检查网络后重试，或手动填写模型名"
                     } catch (e: java.net.UnknownHostException) {
-                        lastError = "找不到这个地址，检查接口地址有没有写错"
+                        lastError = "找不到这个接口地址（域名解析失败，与 Key 无关），" +
+                            "检查接口地址有没有写错"
+                    } catch (e: javax.net.ssl.SSLException) {
+                        lastError = "与服务商的安全连接失败（证书/网络问题，与 Key 无关），" +
+                            "换个网络再试，或手动填写模型名"
+                    } catch (e: java.net.ConnectException) {
+                        lastError = "连不上服务商（网络问题，与 Key 无关），" +
+                            "检查网络或接口地址后重试"
+                    } catch (e: java.io.IOException) {
+                        lastError = "网络中断，没拉到模型列表（与 Key 无关），" +
+                            "重试或手动填写模型名"
                     } catch (e: Exception) {
-                        lastError = "获取失败，可以手动填写模型名"
+                        lastError = "没能解析服务商返回的模型列表，可以手动填写模型名；" +
+                            "这不代表 Key 无效"
+                    }
+                }
+                if (attempts > 0 && authRejections == attempts) {
+                    lastError = if (apiKey.isBlank()) {
+                        "还没填 Key，服务商拒绝了拉取模型列表；填好 Key 后会自动重试，" +
+                            "也可以先手动填写模型名"
+                    } else {
+                        "服务商拒绝了用这个 Key 拉取模型列表：可能是 Key 填错/过期，" +
+                            "也可能是这个 Key 没有拉列表的权限或接口地址不对。" +
+                            "已保存的 Key 和已选模型都不会被清除——" +
+                            "如果聊天能正常用，就不用重新导入 Key，" +
+                            "手动填写模型名即可"
                     }
                 }
                 throw IllegalStateException(lastError)
@@ -1130,11 +1719,21 @@ class AiClient(private val cfg: AiModelConfig, private val apiKey: String) {
                     .openConnection() as HttpURLConnection
                 c.connectTimeout = 10_000; c.readTimeout = 10_000
                 c.setRequestProperty("Origin", "tauri://localhost")
-                val text = BufferedReader(InputStreamReader(c.inputStream, "UTF-8"))
-                    .use { it.readText() }
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                BufferedInputStream(c.inputStream).use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (out.size() + n > MAX_ERROR_BYTES) break
+                        out.write(buf, 0, n)
+                    }
+                }
                 c.disconnect()
+                val text = String(out.toByteArray(), Charsets.UTF_8)
                 val o = JSONObject(text)
                 o.optBoolean("configured") to o.optString("model")
+            } catch (e: CancellationException) { throw e
             } catch (e: Exception) { false to "" }
         }
     }

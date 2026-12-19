@@ -147,13 +147,11 @@ data class ChorusSegmentPref(
 
 class Batch3BStore private constructor(context: Context) {
     private val file = File(context.filesDir, "flyme-batch3b.json")
-    private var root: JSONObject = try {
-        if (file.exists()) JSONObject(file.readText()) else JSONObject()
-    } catch (_: Exception) { JSONObject() }
+    private var root: JSONObject = AtomicJsonFile.readJsonObject(file)
 
     @Synchronized
     private fun save() {
-        try { file.writeText(root.toString()) } catch (_: Exception) { /* 写失败忽略 */ }
+        AtomicJsonFile.writeText(file, root.toString())
     }
 
     /** 小偏好变更计数，页面 collect 后重读 poemRate 等普通属性。 */

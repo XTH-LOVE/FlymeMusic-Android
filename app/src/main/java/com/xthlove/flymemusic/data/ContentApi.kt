@@ -234,6 +234,132 @@ object ContentApi {
         )
     }
 
+    // ---------- 分区搜索（歌手 / 专辑 / 歌单） ----------
+    //
+    // 走网易云官方 cloudsearch 的 type 分区（与 NeteaseApi.searchSongs
+    // 同一接口、同一口径）：type=100 歌手 / 10 专辑 / 1000 歌单，
+    // limit+offset 分页，result 里带 *Count 总数。歌手/专辑详情页
+    // 本来就是网易云口径（ArtistDetail/AlbumDetail），故分区搜索
+    // 只走网易云；歌曲分区仍由 GdApi 全音源合并（见 LibraryPage）。
+    // 字段全部防御式解析：缺字段给空值/0，不造假。
+
+    data class ArtistHit(
+        val id: String,
+        val name: String,
+        val coverUrl: String = "",
+        val albumSize: Int = 0,
+        val musicSize: Int = 0,
+    )
+
+    data class AlbumHit(
+        val id: String,
+        val name: String,
+        val coverUrl: String = "",
+        val artist: String = "",
+        val publishTimeMs: Long = 0,
+        val size: Int = 0,
+    )
+
+    /** 一页分区搜索结果；[total] 为接口报告总数（-1 = 接口没给）。 */
+    data class SearchPage<T>(
+        val items: List<T>,
+        val total: Long = -1,
+        val page: Int = 1,
+        val pageSize: Int = 20,
+    ) {
+        val hasMore: Boolean
+            get() = items.isNotEmpty() && items.size >= pageSize &&
+                (total < 0 || page.toLong() * pageSize < total)
+    }
+
+    private fun coverParam(url: String, size: Int = 400): String =
+        if (url.isBlank() || url.contains("param=")) url else "$url?param=${size}y$size"
+
+    private suspend fun cloudSearch(
+        query: String, type: Int, page: Int, count: Int,
+    ): JSONObject {
+        val offset = (page - 1).coerceAtLeast(0) * count
+        val r = get(
+            "/api/cloudsearch/pc?s=${Http.enc(query)}&type=$type" +
+                "&limit=$count&offset=$offset"
+        )
+        return r.optJSONObject("result")
+            ?: throw IllegalStateException("搜索暂时没有返回结果，稍后再试")
+    }
+
+    suspend fun searchArtists(
+        query: String, page: Int = 1, count: Int = 20,
+    ): SearchPage<ArtistHit> {
+        val result = cloudSearch(query, 100, page, count)
+        val arr = result.optJSONArray("artists")
+        val items = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optLong("id").toString()
+            val name = o.optString("name").trim()
+            if (id == "0" || name.isBlank()) return@mapNotNull null
+            ArtistHit(
+                id = id, name = name,
+                coverUrl = coverParam(
+                    o.optString("picUrl").ifBlank { o.optString("img1v1Url") }
+                ),
+                albumSize = o.optInt("albumSize"),
+                musicSize = o.optInt("musicSize"),
+            )
+        }
+        return SearchPage(items, result.optLong("artistCount", -1), page, count)
+    }
+
+    suspend fun searchAlbums(
+        query: String, page: Int = 1, count: Int = 20,
+    ): SearchPage<AlbumHit> {
+        val result = cloudSearch(query, 10, page, count)
+        val arr = result.optJSONArray("albums")
+        val items = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optLong("id").toString()
+            val name = o.optString("name").trim()
+            if (id == "0" || name.isBlank()) return@mapNotNull null
+            val artist = o.optJSONObject("artist")?.optString("name")
+                ?: o.optJSONArray("artists")?.optJSONObject(0)?.optString("name")
+                ?: ""
+            AlbumHit(
+                id = id, name = name,
+                coverUrl = coverParam(
+                    o.optString("picUrl").ifBlank { o.optString("blurPicUrl") }
+                ),
+                artist = artist,
+                publishTimeMs = o.optLong("publishTime"),
+                size = o.optInt("size"),
+            )
+        }
+        return SearchPage(items, result.optLong("albumCount", -1), page, count)
+    }
+
+    suspend fun searchPlaylists(
+        query: String, page: Int = 1, count: Int = 20,
+    ): SearchPage<PlaylistSummary> {
+        val result = cloudSearch(query, 1000, page, count)
+        val arr = result.optJSONArray("playlists")
+        val items = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optLong("id").toString()
+            val name = o.optString("name").trim()
+            if (id == "0" || name.isBlank()) return@mapNotNull null
+            val creator = o.optJSONObject("creator")?.optString("nickname") ?: ""
+            PlaylistSummary(
+                id = id, name = name,
+                coverUrl = coverParam(o.optString("coverImgUrl")),
+                playCount = o.optDouble("playCount").toLong(),
+                trackCount = o.optInt("trackCount"),
+                description = o.optString("description").ifBlank {
+                    if (creator.isBlank()) "" else "by $creator"
+                },
+                source = "netease",
+            )
+        }
+        return SearchPage(items, result.optLong("playlistCount", -1), page, count)
+    }
+
     data class LatestAlbum(val id: String, val name: String, val coverUrl: String, val publishTimeMs: Long)
 
     /**

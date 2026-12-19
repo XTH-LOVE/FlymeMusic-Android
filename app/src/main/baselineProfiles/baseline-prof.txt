@@ -1,0 +1,24 @@
+# Flyme Music Baseline Profile（手写启动骨架，待真机生成覆盖）
+# 生成方式见 docs/BASELINE_PROFILE.md。规则口径：冷启动关键路径的类加载
+# （HSPL = 热/启动/预编译）+ 已核实签名的入口方法；其余由库自带 profile 覆盖。
+HSPLcom/xthlove/flymemusic/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/xthlove/flymemusic/MainActivity;->dispatchKeyEvent(Landroid/view/KeyEvent;)Z
+Lcom/xthlove/flymemusic/MainActivity;
+Lcom/xthlove/flymemusic/CrashLog;
+Lcom/xthlove/flymemusic/ui/AppRootKt;
+Lcom/xthlove/flymemusic/ui/AppStateKt;
+Lcom/xthlove/flymemusic/ui/AppViewModel;
+Lcom/xthlove/flymemusic/ui/ThemeKt;
+Lcom/xthlove/flymemusic/ui/ComponentsKt;
+Lcom/xthlove/flymemusic/ui/DiscoverPageKt;
+Lcom/xthlove/flymemusic/ui/HomeWeatherCardKt;
+Lcom/xthlove/flymemusic/ui/LibraryPageKt;
+Lcom/xthlove/flymemusic/ui/StatsPageKt;
+Lcom/xthlove/flymemusic/ui/MePageKt;
+Lcom/xthlove/flymemusic/ui/PlayerPageKt;
+Lcom/xthlove/flymemusic/ui/SplashCoverKt;
+Lcom/xthlove/flymemusic/ui/ConsentPageKt;
+Lcom/xthlove/flymemusic/ui/GlobalUxKt;
+Lcom/xthlove/flymemusic/ui/A11yKt;
+Lcom/xthlove/flymemusic/data/Store;
+Lcom/xthlove/flymemusic/player/PlayerController;

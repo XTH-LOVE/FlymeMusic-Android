@@ -50,13 +50,11 @@ data class JournalEntry(
 
 class CreativeAStore private constructor(context: Context) {
     private val file = File(context.filesDir, "flyme-creative-a.json")
-    private var root: JSONObject = try {
-        if (file.exists()) JSONObject(file.readText()) else JSONObject()
-    } catch (_: Exception) { JSONObject() }
+    private var root: JSONObject = AtomicJsonFile.readJsonObject(file)
 
     @Synchronized
     private fun save() {
-        try { file.writeText(root.toString()) } catch (_: Exception) { /* 写失败忽略 */ }
+        AtomicJsonFile.writeText(file, root.toString())
     }
 
     private val _journal = MutableStateFlow(loadJournal())
@@ -64,7 +62,9 @@ class CreativeAStore private constructor(context: Context) {
 
     private fun loadJournal(): List<JournalEntry> {
         val arr = root.optJSONArray("journal") ?: return emptyList()
-        return (0 until arr.length()).map { JournalEntry.fromJson(arr.getJSONObject(it)) }
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { runCatching { JournalEntry.fromJson(it) }.getOrNull() }
+        }
             .filter { it.line.isNotBlank() }
             .sortedByDescending { it.createdAt }
     }

@@ -57,7 +57,7 @@ data class YearPersonaResult(
  *
  * 数据口径：优先今年播放记录；今年不足门槛但近 365 天足够时
  * 用近一年并在标题/图上如实标注；两者都不足直接提示还差多少。
- * 时长按曲目时长估算（与统计页一致），图上注明。
+ * 时长为真实聆听（旧记录为曲长估算，与统计页一致），图上注明。
  */
 object YearPersona {
 
@@ -90,30 +90,25 @@ object YearPersona {
 
     private fun build(label: String, events: List<PlayEvent>): YearPersonaData {
         val plays = events.size
-        val topArtists = Stats.topArtists(events, 5)
-        val topSongs = Stats.topSongs(events, 5)
-            .map { Triple(it.first.name, it.first.artist, it.second) }
-        val periodCounts = IntArray(4)
+        // 与统计报告长图共用 Stats.reportData：榜单按聆听时长权重、
+        // 时段占比/去重计数一处算，两套长图口径不再漂移
+        val report = Stats.reportData(events, 5)
+        val topArtists = report.topArtists.map { it.name to it.count }
+        val topSongs = report.topSongs
+            .map { Triple(it.event.name, it.event.artist, it.count) }
         val monthCounts = IntArray(12)
         var weekendPlays = 0
         val cal = Calendar.getInstance()
         events.forEach { e ->
             cal.timeInMillis = e.at
-            val hour = cal.get(Calendar.HOUR_OF_DAY)
-            periodCounts[when (hour) {
-                in 5..10 -> 0
-                in 11..17 -> 1
-                in 18..22 -> 2
-                else -> 3
-            }]++
             monthCounts[cal.get(Calendar.MONTH)]++
             val dow = cal.get(Calendar.DAY_OF_WEEK)
             if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) weekendPlays++
         }
-        val shares = periodCounts.map { it.toFloat() / plays }
+        val shares = report.periodShares
         val peakMonthIdx = monthCounts.indices.maxByOrNull { monthCounts[it] } ?: 0
-        val distinctSongs = events.map { it.trackKey }.distinct().size
-        val distinctArtists = events.map { it.artist }.distinct().size
+        val distinctSongs = report.distinctSongs
+        val distinctArtists = report.distinctArtists
         val freshRatio = distinctSongs.toFloat() / plays
         val topArtistShare = (topArtists.firstOrNull()?.second ?: 0).toFloat() / plays
         val topSong = topSongs.firstOrNull()
@@ -189,8 +184,8 @@ object YearPersona {
         return YearPersonaData(
             periodLabel = label,
             plays = plays,
-            totalMs = events.sumOf { it.durationMs },
-            activeDays = Stats.activeDays(events),
+            totalMs = report.totalMs,
+            activeDays = report.activeDays,
             distinctSongs = distinctSongs,
             distinctArtists = distinctArtists,
             topArtists = topArtists,
@@ -484,7 +479,7 @@ object YearPersona {
         y += interpCardH + 56f
 
         drawText(
-            "时长按曲目时长估算 · Flyme Music 本地生成，未上传任何数据",
+            "时长为真实聆听记录 · Flyme Music 本地生成，未上传任何数据",
             pad, y + 40f, textPaint(28f, ink3),
         )
 

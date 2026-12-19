@@ -51,7 +51,52 @@ object AiRadioSettings {
     fun freq(store: Store): AiRadioFreq =
         AiRadioFreq.fromName(store.getString("aiRadioFreq", AiRadioFreq.EVERY3.name))
     fun setFreq(store: Store, f: AiRadioFreq) = store.putString("aiRadioFreq", f.name)
+
+    /**
+     * 智能电台串词模式：OFF 关串词 / TEXT 只生成文本展示 /
+     * TTS 文本 + 语音朗读。与旧 aiRadioEnabled 开关联动：
+     * OFF 即关、TEXT/TTS 即开，设置页旧开关与电台页不打架。
+     */
+    fun introMode(store: Store): SmartIntroMode {
+        if (!enabled(store)) return SmartIntroMode.OFF
+        return SmartIntroMode.fromName(
+            store.getString("smartRadioIntroMode", SmartIntroMode.TTS.name),
+        )
+    }
+
+    fun setIntroMode(store: Store, mode: SmartIntroMode) {
+        store.putString("smartRadioIntroMode", mode.name)
+        setEnabled(store, mode != SmartIntroMode.OFF)
+    }
+
+    /** 智能电台情境（心情/时段/天气拼成的一句），串词生成时带上。 */
+    fun radioContext(store: Store): String =
+        store.getString("smartRadioContext", "")
+    fun setRadioContext(store: Store, ctx: String) =
+        store.putString("smartRadioContext", ctx)
 }
+
+/** 智能电台串词模式（可关 / 只看文本 / 文本+朗读）。 */
+enum class SmartIntroMode(val label: String) {
+    OFF("关串词"),
+    TEXT("只看文本"),
+    TTS("文本+朗读"),
+    ;
+
+    companion object {
+        fun fromName(name: String): SmartIntroMode =
+            entries.firstOrNull { it.name == name } ?: TTS
+    }
+}
+
+/** 最近一条串词（文本 + 来源如实标注），智能电台页展示。 */
+data class RadioIntro(
+    val text: String,
+    /** true = AI 模型生成；false = 本地模板（无 Key/模型失败时）。 */
+    val usedModel: Boolean,
+    val trackName: String,
+    val at: Long = System.currentTimeMillis(),
+)
 
 /**
  * AI 陪听电台宿主：歌间 TTS 语音串场介绍下一首。
@@ -86,6 +131,9 @@ class AiRadioHost(
     /** 最近一次串场状态（文案来源/TTS 异常），设置页展示，不假装成功。 */
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status
+    /** 最近一条串词全文（智能电台页展示；只看文本模式也更新）。 */
+    private val _lastIntro = MutableStateFlow<RadioIntro?>(null)
+    val lastIntro: StateFlow<RadioIntro?> = _lastIntro
 
     /** 已切歌次数（频率判定用）；冷启动恢复的第一首不计、不念。 */
     private var transitionCount = 0
@@ -113,6 +161,10 @@ class AiRadioHost(
                 stopSpeaking(restoreDuck = true)
                 introJob?.cancel()
                 if (cur == null || isFirst) return@collect
+                // 播客/有声书是人声内容，串场会压住节目本身，不念
+                if (cur.source == "podcast" || cur.source == "audiobook") {
+                    return@collect
+                }
                 // 只有真正在播/正在加载新曲才算一次歌间过渡
                 // （恢复暂停态、播完停住不念）
                 if (!s.isPlaying && !s.loading) return@collect
@@ -175,6 +227,12 @@ class AiRadioHost(
         if (!AiRadioSettings.enabled(store)) return
         if (!s.isPlaying && !s.loading) return
         if (s.error != null) return
+        _lastIntro.value = RadioIntro(text, usedModel, next.name)
+        if (AiRadioSettings.introMode(store) == SmartIntroMode.TEXT) {
+            _status.value = "串词（只看文本）：" +
+                if (usedModel) "AI 生成" else "本地模板"
+            return
+        }
         speak(text) { ok ->
             _status.value = if (ok) {
                 "上次串场：《${next.name}》" +
@@ -198,12 +256,14 @@ class AiRadioHost(
             else -> "温柔陪伴的老朋友"
         }
         val prevText = prev?.let { "上一首是${it.artistText}的《${it.name}》。" } ?: ""
+        val ctx = AiRadioSettings.radioContext(store)
+        val ctxText = if (ctx.isNotBlank()) "当前电台情境：$ctx，串词贴合这个情境。" else ""
         val result = engine.oneShotText(
             system = "你是 Flyme Music 的 AI 陪听电台主持人，性格：$persona。" +
                 "用中文写一句歌间串场（40 到 70 字），自然引出下一首歌，" +
                 "必须提到下一首的歌名和歌手。只能使用给出的真实信息，" +
                 "绝不编造歌曲背景、年份、故事或歌词。不要 Markdown、不要引号包裹整句。",
-            user = "${prevText}下一首：《${next.name}》— ${next.artistText}" +
+            user = "${ctxText}${prevText}下一首：《${next.name}》— ${next.artistText}" +
                 (if (next.album.isNotBlank()) "，专辑《${next.album}》" else "") +
                 "。请写串场词。",
             maxTokens = 200,
@@ -219,10 +279,12 @@ class AiRadioHost(
 
     /** 本地模板：只拼真实字段（歌名/歌手/专辑），轮换句式避免每首一样。 */
     private fun templateIntro(prev: Track?, next: Track): String {
+        val ctx = AiRadioSettings.radioContext(store)
+        val ctxPart = if (ctx.isNotBlank()) "这个$ctx，" else ""
         val artistPart = if (next.artists.isNotEmpty()) "${next.artistText}的" else ""
         val albumPart = if (next.album.isNotBlank()) "，收录在专辑《${next.album}》里" else ""
         return when (transitionCount % 3) {
-            0 -> "接下来这首，是${artistPart}《${next.name}》$albumPart，一起听。"
+            0 -> "${ctxPart}接下来这首，是${artistPart}《${next.name}》$albumPart，一起听。"
             1 -> if (prev != null) {
                 "听完《${prev.name}》，下一首换个心情：${artistPart}《${next.name}》$albumPart。"
             } else {
@@ -335,6 +397,29 @@ class AiRadioHost(
         safetyJob?.cancel()
         currentUtterance = null
         if (restoreDuck) vm.player.setDuckFactor(1f)
+    }
+
+    /**
+     * 智能电台开场串词：为队列第一首生成（AI 优先、模板兜底并
+     * 如实标注来源），按串词模式决定是否朗读。返回生成的串词；
+     * 串词关闭时返回 null（不生成、不假装）。
+     */
+    suspend fun openingIntro(first: Track): RadioIntro? {
+        val mode = AiRadioSettings.introMode(store)
+        if (mode == SmartIntroMode.OFF) return null
+        val (text, usedModel) = generateIntro(null, first, timeoutMs = 8_000)
+        val intro = RadioIntro(text, usedModel, first.name)
+        _lastIntro.value = intro
+        _status.value = "开场串词：" + if (usedModel) "AI 生成" else "本地模板"
+        if (mode == SmartIntroMode.TTS) {
+            speak(text) { ok ->
+                if (!ok) {
+                    _status.value =
+                        _ttsError.value ?: "语音串场没能播出，检查系统语音引擎"
+                }
+            }
+        }
+        return intro
     }
 
     /** 设置页试听：用当前曲（没有则示例句）念一句，验证 TTS 与音量。 */

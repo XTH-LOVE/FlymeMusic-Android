@@ -12,8 +12,8 @@ android {
         applicationId = "com.xthlove.flymemusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.2.6"
+        versionCode = 17
+        versionName = "0.4.0"
         // 内嵌 Go 服务 AAR 只打 arm64（用户 Redmi），控制体积
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -58,6 +58,11 @@ android {
 dependencies {
     // 内嵌 go-music-api（gomobile bind，mobile/ 封装包）
     implementation(files("libs/gomusic.aar"))
+    // 离线语音引擎 sherpa-onnx 1.12.34 官方 AAR
+    // （github.com/k2-fsa/sherpa-onnx Releases，Apache-2.0；
+    // SHA-256 9042637b…8535b，含四 ABI，abiFilters 只打 arm64-v8a）。
+    // 模型仍按需下载不进包；桥接见 voice/SherpaBridge.kt。
+    implementation(files("libs/sherpa-onnx.aar"))
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(bom)
     implementation("androidx.core:core-ktx:1.15.0")
@@ -72,8 +77,16 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // 封面取色：jordond/kmpalette 是 androidx.palette 的多平台移植，但其
+    // 4.0 需 Kotlin 2.4（本工程 2.0.21 读不了元数据）、3.1 又拖 korim 与
+    // 旧版 Compose；Android 单平台直接用原版 androidx.palette 1.0.0
+    // （23KB 纯 Java，中位切分量化 + vibrant/muted/dark/light 目标评分）。
+    // 1.1.0 需 Kotlin 2.2 同样接不了，故锁定 1.0.0。
+    implementation("androidx.palette:palette:1.0.0")
+    // Baseline Profile 本地安装（规则见 src/main/baselineProfiles/，
+    // 生成说明见 docs/BASELINE_PROFILE.md；此前由 Compose 传递引入）
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

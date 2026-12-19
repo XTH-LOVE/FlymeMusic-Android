@@ -25,7 +25,7 @@ var Store.vinylEnabled: Boolean
 
 /** 黑胶强度 0..1：同时控制高频滚降深度与噼啪噪声密度/音量。 */
 var Store.vinylIntensity: Float
-    get() = getFloat("vinylIntensity", 0.5f).coerceIn(0f, 1f)
+    get() = getFloat("vinylIntensity", 0.3f).coerceIn(0f, 1f)
     set(v) = putFloat("vinylIntensity", v.coerceIn(0f, 1f))
 
 // ---------- 43 生日歌单 ----------

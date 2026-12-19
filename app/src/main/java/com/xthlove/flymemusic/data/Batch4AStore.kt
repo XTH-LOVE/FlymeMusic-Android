@@ -267,13 +267,11 @@ data class PlaylistCoverMeta(
 class Batch4AStore private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val file = File(appContext.filesDir, "flyme-batch4a.json")
-    private var root: JSONObject = try {
-        if (file.exists()) JSONObject(file.readText()) else JSONObject()
-    } catch (_: Exception) { JSONObject() }
+    private var root: JSONObject = AtomicJsonFile.readJsonObject(file)
 
     @Synchronized
     private fun save() {
-        try { file.writeText(root.toString()) } catch (_: Exception) { /* 写失败忽略 */ }
+        AtomicJsonFile.writeText(file, root.toString())
     }
 
     // ---- 36 日记 ----
@@ -450,7 +448,7 @@ var Store.focusEndSound: Boolean
     get() = getBoolean("focusEndSound", true)
     set(v) = putBoolean("focusEndSound", v)
 
-/** 40 阶段结束震动，默认开（需 VIBRATE 权限，见报告共享改动）。 */
+/** 40 阶段结束震动，默认开（VIBRATE 已在清单声明）。 */
 var Store.focusEndVibrate: Boolean
     get() = getBoolean("focusEndVibrate", true)
     set(v) = putBoolean("focusEndVibrate", v)

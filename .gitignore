@@ -1,8 +1,14 @@
-# 签名密钥绝不进 git
-release.keystore
+# 签名密钥与本地配置绝不进 git
+*.keystore
+*.jks
 keystore.properties
-debug.keystore
 local.properties
 .gradle/
+.kotlin/
 build/
 app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab

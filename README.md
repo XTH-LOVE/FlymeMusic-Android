@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🎵 Flyme Music for Android
+<img src="site/icon-512.png" width="120" alt="Flyme Music 图标">
+
+# Flyme Music for Android
 
 ### 音乐，本该如此流动。
 
@@ -11,7 +13,7 @@ Kotlin + Jetpack Compose + Media3 从零构建，界面采用 Apple 式设计语
 [![Android](https://img.shields.io/badge/Android-8.0%2B-1A9E6F?style=flat-square&logo=android&logoColor=white)](https://github.com/XTH-LOVE/FlymeMusic-Android/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-111114?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Media3](https://img.shields.io/badge/Media3-ExoPlayer-111114?style=flat-square)](https://developer.android.com/media/media3)
-[![ABI](https://img.shields.io/badge/ABI-arm64--v8a-63636A?style=flat-square)]()
+![ABI](https://img.shields.io/badge/ABI-arm64--v8a-63636A?style=flat-square)
 [![Developer](https://img.shields.io/badge/Developer-XTH--LOVE-1A9E6F?style=flat-square&logo=github&logoColor=white)](https://github.com/XTH-LOVE)
 
 [下载正式版](https://github.com/XTH-LOVE/FlymeMusic-Android/releases) · [功能一览](#-功能一览) · [音源架构](#-音源架构) · [自己构建](#-自己构建) · [常见问题](#-常见问题)
@@ -67,7 +69,7 @@ Kotlin + Jetpack Compose + Media3 从零构建，界面采用 Apple 式设计语
 - **逐字歌词**逐字点亮，跟着唱到哪亮到哪
 - 翻译、罗马音可拆分显示，默认只显原文，想看再开
 - 锁屏歌词、桌面歌词悬浮窗、通知栏歌词，三处同步
-- 歌词舞台、歌词弹幕、歌词壁纸、歌词手账等一整套歌词玩法
+- 歌词弹幕、歌词壁纸、歌词手账、歌词心电图等一整套歌词玩法
 
 ### 🔍 发现与曲库
 
@@ -84,6 +86,19 @@ Kotlin + Jetpack Compose + Media3 从零构建，界面采用 Apple 式设计语
 - 连续语音对话，输入栏键盘避让做满，不被迷你播放器遮挡
 - 推荐与歌单全部走真实音源数据，绝不编造不存在的歌
 
+### 👥 一起听
+
+- **6 位短口令建房**，朋友输口令或点链接即可加入，同队列、同进度
+- Supabase Realtime 实时同步：房主暂停 / 继续 / 切歌，成员端自动跟随，不用反复发链接
+- 房间页有实时成员列表、聊天与表情、点歌队列，房主统一控制播放
+- 静默共听模式：只看同步状态，不聊天、不弹提示，安安静静一起听
+
+### ☁️ 账号与云同步（0.4.0，可选）
+
+- **邮箱验证码登录**，不用设密码；不登录本地功能全部可用，数据不上云
+- 登录后收藏、歌单、听歌统计、设置与主题跨设备同步，昵称头像一起带走；两边都改过时收藏歌单合并、设置主题后写胜、统计合并只增不减
+- 自建云端项目时，先在 Supabase SQL Editor 运行 [`supabase/040_account_sync.sql`](supabase/040_account_sync.sql) 建表（RLS 仅本人读写），并在 Auth 邮件模板（Magic Link / Confirm signup）正文加上验证码占位符 `{{ .Token }}`；项目地址与公开密钥在 App 设置里可改，留空恢复默认
+
 ### 📥 离线与系统融合
 
 - 歌曲下载离线听，存公共目录 `Music/FlymeMusic`，文件管理器里看得见、找得到
@@ -94,7 +109,7 @@ Kotlin + Jetpack Compose + Media3 从零构建，界面采用 Apple 式设计语
 
 ### 🎲 创意玩法（持续增加中）
 
-封面墙、猜歌游戏、一起听、睡眠电台、跑步配速、天气电台、心情日记、照片配乐、哼唱找歌、听歌识曲（需自备 AudD token）、时光机、足迹地图……这些不是噱头列表，是已经写进 App 的真实页面。
+封面墙、猜歌游戏、睡眠电台、跑步配速、天气电台、心情日记、照片配乐、哼唱找歌、听歌识曲（需自备 AudD token）、时光机、足迹地图……这些不是噱头列表，是已经写进 App 的真实页面。
 
 ### 🛡️ 正规产品该有的，一样不少
 
@@ -138,7 +153,7 @@ app/libs/
 | --- | --- |
 | 系统 | Android 8.0（API 26）及以上 |
 | 架构 | arm64-v8a（近年的手机基本都是） |
-| 安装包 | 约 11 MB，正式签名 |
+| 安装包 | 约 11.4 MiB（以最新 Release 实际大小为准），正式签名 |
 | 网络 | 在线音源需要网络；本地音乐与已下载歌曲可离线听 |
 
 ## ⬇️ 下载安装
@@ -169,6 +184,27 @@ keyPassword=你的密码
 ```
 
 > ⚠️ 签名文件与密码**绝不进 Git**。本仓库的 `.gitignore` 已默认排除 `*.keystore`、`keystore.properties` 与 `local.properties`，请勿手动添加。
+
+## 🚀 发版约定（维护者）
+
+每个 Release 必须随 APK 一起上传结构化清单资产 `version.json`，
+官网 worker 与 App 自更新只认它（不从发布说明正文猜版本号）：
+
+```json
+{
+  "version": "0.4.0",
+  "versionCode": 17,
+  "sha256": "<APK 的 SHA-256 小写十六进制>",
+  "size": 12993750,
+  "notes": "更新说明…"
+}
+```
+
+`version` 须与 tag 一致，`versionCode` 须与 APK 内一致。
+缺清单时官网 `/version.json` 返回 503、App 官方通道报清单
+不完整（GitHub 通道不受影响）。同时按
+[`docs/AGPL_CORRESPONDING_SOURCE.md`](docs/AGPL_CORRESPONDING_SOURCE.md)
+附对应源代码包。
 
 ## ❓ 常见问题
 
@@ -220,11 +256,13 @@ keyPassword=你的密码
 - 本项目为个人学习与自用作品，与魅族 Flyme、Apple 及各音乐平台**无任何关联**，界面设计仅受其设计语言启发。
 - 音乐版权归各平台及权利方所有。本 App 仅作播放工具，不提供、不存储、不分发任何音乐文件；请支持正版。
 - 部分功能有额外条件：超级岛需小米白名单，听歌识曲需自备 AudD token，AI 管家需自备 API Key。
-- 内嵌的本地音源服务基于 [go-music-api](https://github.com) 构建，遵循其原有许可证（AGPL）；其余第三方组件的许可见 App 内「开源许可」页。
+- 内嵌的本地音源服务基于 [go-music-api](https://github.com/guohuiyuan/go-music-api)（作者 guohuiyuan，含底层库 music-lib）构建，以 AGPL-3.0 授权；出处、对应源代码获取方式与当前补齐状态见 [`docs/AGPL_CORRESPONDING_SOURCE.md`](docs/AGPL_CORRESPONDING_SOURCE.md)，许可证全文见 [`docs/licenses/AGPL-3.0.txt`](docs/licenses/AGPL-3.0.txt)。其余第三方组件的许可见 App 内「开源许可」页。
 
 ## 📄 许可证
 
-本仓库代码暂未声明开源许可证，保留全部权利。学习交流欢迎，二次分发或商用请先联系作者 [XTH-LOVE](https://github.com/XTH-LOVE)。
+除下述第三方组件外，本仓库自有代码暂未声明开源许可证，保留全部权利；欢迎查看与学习交流，二次分发或商用请先联系作者 [XTH-LOVE](https://github.com/XTH-LOVE)。
+
+第三方组件不受上述保留全部权利声明影响，各按其自身许可证授权：内嵌的 go-music-api / music-lib 以 **AGPL-3.0** 授权（全文见 [`docs/licenses/AGPL-3.0.txt`](docs/licenses/AGPL-3.0.txt)，对应源代码获取方式与发布阻断清单见 [`docs/AGPL_CORRESPONDING_SOURCE.md`](docs/AGPL_CORRESPONDING_SOURCE.md)），其余组件（Jetpack Compose、Media3、Kotlin、Coil 等）以 Apache-2.0 / BSD-3-Clause 等许可证授权，清单见 App 内「开源许可」页。
 
 ---
 
