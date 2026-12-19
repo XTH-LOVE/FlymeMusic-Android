@@ -79,6 +79,7 @@ fun RecognizePage(vm: AppViewModel) {
     var result by remember { mutableStateOf<RecognizeApi.Result?>(null) }
     var resultTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var message by remember { mutableStateOf<String?>(null) }
+    var micDenied by remember { mutableStateOf(false) }
     var recordJob by remember { mutableStateOf<Job?>(null) }
     // 阻塞读循环不响应协程取消，用标志位停录音
     val stopRequested = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -155,7 +156,7 @@ fun RecognizePage(vm: AppViewModel) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // 用户手动停止：用已录到的部分
             } catch (e: Exception) {
-                message = "录音失败：${e.message ?: "麦克风不可用"}"
+                message = humanizeUserMessage(e.message, "录音失败，麦克风不可用")
             }
             recording = false
             val bytes = pcm.toByteArray()
@@ -165,9 +166,9 @@ fun RecognizePage(vm: AppViewModel) {
                 wavFile = file
                 if (message == null) {
                     message = if (token.isBlank()) {
-                        "录音完成。还没填 AudD token，暂时无法识别（见下方说明），可以先试听或保存录音。"
+                        "录音完成。还没填识曲密钥，暂时无法识别（见下方说明），可以先试听或保存录音。"
                     } else {
-                        "录音完成，点「开始识别」上传到 AudD 识别。"
+                        "录音完成，点「开始识别」上传到识曲服务识别。"
                     }
                 }
             } else if (message == null) {
@@ -180,8 +181,11 @@ fun RecognizePage(vm: AppViewModel) {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) startRecording()
-        else message = "需要麦克风权限才能听歌识曲，请在系统设置里允许。"
+        if (granted) { micDenied = false; startRecording() }
+        else {
+            micDenied = true
+            message = "需要麦克风权限才能听歌识曲。"
+        }
     }
 
     fun onRecordClick() {
@@ -203,8 +207,8 @@ fun RecognizePage(vm: AppViewModel) {
     fun recognize() {
         val file = wavFile ?: return
         if (token.isBlank()) {
-            message = "还没有填 AudD token。网易云/QQ/Shazam 没有公开免 Key 的识别接口，" +
-                "填入 AudD token 后才能识别（下方可申请试用）。"
+            message = "还没有填识曲密钥。主流音乐平台没有公开免费的识别接口，" +
+                "填入识曲密钥后才能识别（下方可申请试用）。"
             return
         }
         recognizing = true
@@ -225,7 +229,7 @@ fun RecognizePage(vm: AppViewModel) {
                     }
                 }
             } catch (e: Exception) {
-                message = e.message ?: "识别失败"
+                message = humanizeUserMessage(e.message, "识别失败，稍后再试")
             }
             recognizing = false
         }
@@ -277,6 +281,14 @@ fun RecognizePage(vm: AppViewModel) {
                             )
                         }
                     }
+                    if (token.isBlank() && !recording) {
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            "先说清：识别需要你自己的识曲密钥（下方可申请试用并保存）。" +
+                                "没填密钥时可以录音、试听和保存，但暂时识别不了歌名。",
+                            style = FlymeType.caption, color = c.warn,
+                        )
+                    }
                     Spacer(Modifier.height(14.dp))
                     Text(
                         when {
@@ -284,13 +296,16 @@ fun RecognizePage(vm: AppViewModel) {
                             wavFile != null -> "录音完成（约 ${recordSec}s）"
                             else -> "把手机靠近正在播放的音乐，点按钮开始听"
                         },
-                        fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(20.dp))
                     Box(
-                        Modifier.size(76.dp).clip(CircleShape)
-                            .background(if (recording) c.warn else c.ink)
-                            .clickable { onRecordClick() },
+                        Modifier.size(76.dp)
+                            .flymeClickable(if (recording) "停止录音" else "开始录音") {
+                                onRecordClick()
+                            }
+                            .clip(CircleShape)
+                            .background(if (recording) c.warn else c.ink),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -302,7 +317,11 @@ fun RecognizePage(vm: AppViewModel) {
                     }
                     if (message != null) {
                         Spacer(Modifier.height(16.dp))
-                        Text(message!!, fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2)
+                        Text(message!!, style = FlymeType.caption, color = c.ink2)
+                    }
+                    if (micDenied) {
+                        Spacer(Modifier.height(10.dp))
+                        PermissionSettingsButton("去系统设置允许麦克风")
                     }
                     if (wavFile != null && !recording) {
                         Spacer(Modifier.height(18.dp))
@@ -311,8 +330,8 @@ fun RecognizePage(vm: AppViewModel) {
                                 if (!recognizing) recognize()
                             }
                             Box(
-                                Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
-                                    .clickable {
+                                Modifier.minTouchTarget()
+                                    .flymeClickable("试听录音") {
                                         try {
                                             mediaPlayer?.release()
                                             mediaPlayer = MediaPlayer().apply {
@@ -324,26 +343,30 @@ fun RecognizePage(vm: AppViewModel) {
                                             vm.toast("录音试听失败")
                                         }
                                     }
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                    .background(c.inset)
                                     .padding(horizontal = 20.dp, vertical = 12.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Filled.PlayArrow, null, tint = c.ink,
                                         modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("试听", fontSize = 15.sp, lineHeight = 19.sp,
+                                    Text("试听", style = FlymeType.body,
                                         fontWeight = FontWeight.SemiBold, color = c.ink)
                                 }
                             }
                             Box(
-                                Modifier.clip(RoundedCornerShape(999.dp)).background(c.inset)
-                                    .clickable {
+                                Modifier.minTouchTarget()
+                                    .flymeClickable("保存录音") {
                                         vm.launchAfterSystemConfirm(
                                             scope, SystemGates.STORAGE_FILES,
                                         ) { saveWavLauncher.launch("flyme-recording.wav") }
                                     }
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                    .background(c.inset)
                                     .padding(horizontal = 20.dp, vertical = 12.dp),
                             ) {
-                                Text("保存录音", fontSize = 15.sp, lineHeight = 19.sp,
+                                Text("保存录音", style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.ink)
                             }
                         }
@@ -358,12 +381,12 @@ fun RecognizePage(vm: AppViewModel) {
                 val r = result!!
                 FlymeCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(18.dp)) {
-                        Text(r.title, fontSize = 19.sp, lineHeight = 25.sp,
+                        Text(r.title, style = FlymeType.sheetTitle,
                             fontWeight = FontWeight.Bold, color = c.ink)
                         Text(
                             listOf(r.artist, r.album, r.releaseDate)
                                 .filter { it.isNotBlank() }.joinToString(" · "),
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     }
                 }
@@ -379,40 +402,38 @@ fun RecognizePage(vm: AppViewModel) {
             FlymeCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "网易云、QQ、Shazam 都没有公开免 Key 的识别接口，" +
-                            "本功能使用第三方服务 AudD，需要你自己的 api_token（官网可申请试用）。" +
-                            "录音只在你点「开始识别」时上传到 AudD，token 只保存在本机。",
-                        fontSize = 13.sp, lineHeight = 18.sp, color = c.ink2,
+                        "主流音乐平台没有公开免费的识别接口，" +
+                            "本功能使用第三方识曲服务，需要你自己的识曲密钥（官网可申请试用）。" +
+                            "录音只在你点「开始识别」时上传，密钥只保存在本机。",
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(12.dp))
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(FlymeTokens.radiusInner))
                             .background(c.inset).padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
                         if (tokenInput.isEmpty()) {
-                            Text("粘贴 AudD api_token", fontSize = 14.sp,
-                                lineHeight = 18.sp, color = c.ink3)
+                            Text("粘贴识曲密钥", style = FlymeType.caption, color = c.ink3)
                         }
                         BasicTextField(
                             value = tokenInput,
                             onValueChange = { tokenInput = it },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            textStyle = TextStyle(fontSize = 14.sp, color = c.ink),
+                            textStyle = FlymeType.caption.copy(color = c.ink),
                             cursorBrush = SolidColor(c.ink),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        InkPillButton("保存 token") {
+                        InkPillButton("保存密钥") {
                             content.setAuddToken(tokenInput)
-                            vm.toast(if (tokenInput.isBlank()) "token 已清空" else "token 已保存")
+                            vm.toast(if (tokenInput.isBlank()) "识曲密钥已清空" else "识曲密钥已保存")
                         }
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface)
-                                .border(0.5.dp, c.hairline, RoundedCornerShape(999.dp))
-                                .clickable {
+                            Modifier.minTouchTarget()
+                                .flymeClickable("去官网申请识曲密钥") {
                                     try {
                                         context.startActivity(
                                             Intent(
@@ -421,19 +442,22 @@ fun RecognizePage(vm: AppViewModel) {
                                             )
                                         )
                                     } catch (e: Exception) {
-                                        vm.toast("打不开浏览器，请手动访问 audd.io")
+                                        vm.toast("打不开浏览器，稍后再试")
                                     }
                                 }
+                                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                .background(c.surface)
+                                .border(0.5.dp, c.hairline, RoundedCornerShape(FlymeTokens.radiusChip))
                                 .padding(horizontal = 20.dp, vertical = 12.dp),
                         ) {
-                            Text("去 audd.io 申请", fontSize = 15.sp, lineHeight = 19.sp,
+                            Text("去官网申请试用", style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink)
                         }
                     }
                     if (token.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Text("已保存 token，录音后可直接识别。",
-                            fontSize = 12.sp, lineHeight = 15.sp, color = c.emerald)
+                        Text("已保存识曲密钥，录音后可直接识别。",
+                            style = FlymeType.micro, color = c.emerald)
                     }
                 }
             }

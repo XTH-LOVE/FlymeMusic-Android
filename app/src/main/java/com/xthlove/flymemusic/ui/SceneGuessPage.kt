@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -256,7 +255,7 @@ fun SceneGuessPage(vm: AppViewModel) {
             SubPageHeader(vm, "猜歌游戏")
             Text(
                 "听一小段前奏，从四个歌名里选出正确答案。答得越快、连对越多，分越高。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -284,15 +283,15 @@ fun SceneGuessPage(vm: AppViewModel) {
                             if (bestScore > 0) " 历史最高 $bestScore 分。" else "")
                         error?.let {
                             Spacer(Modifier.height(10.dp))
-                            Text(it, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                            Text(it, style = FlymeType.caption, color = c.warn)
                         }
                         Spacer(Modifier.height(14.dp))
                         if (phase == GuessPhase.LOADING) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
+                                FlymeLoadingIndicator(
                                     color = c.ink, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(10.dp))
-                                Text("正在出题…", fontSize = 14.sp, color = c.ink2)
+                                Text("正在出题…", style = FlymeType.caption, color = c.ink2)
                             }
                         } else {
                             InkPillButton("开始游戏") { startGame() }
@@ -310,13 +309,13 @@ fun SceneGuessPage(vm: AppViewModel) {
                         Icon(Icons.Outlined.EmojiEvents, null, tint = c.emerald,
                             modifier = Modifier.size(44.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("$score 分", fontSize = 34.sp, lineHeight = 40.sp,
+                        Text("$score 分", style = FlymeType.display,
                             fontWeight = FontWeight.Bold, color = c.ink)
                         Text(
                             "答对 $correctCount / ${questions.size} 题 · 最高连对 $bestStreak" +
                                 if (score >= bestScore && score > 0) " · 新纪录" else
                                     " · 历史最高 $bestScore 分",
-                            fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -343,21 +342,21 @@ fun SceneGuessPage(vm: AppViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("第 ${round + 1} / ${questions.size} 题",
-                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
+                            style = FlymeType.body, fontWeight = FontWeight.SemiBold, color = c.ink)
                         Text("$score 分" + if (streak >= 2) " · 连对 $streak" else "",
-                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            style = FlymeType.body, fontWeight = FontWeight.SemiBold,
                             color = if (streak >= 2) c.emerald else c.ink)
                     }
                     Spacer(Modifier.height(8.dp))
                     Box(
                         Modifier.fillMaxWidth().height(6.dp)
-                            .clip(RoundedCornerShape(999.dp)).background(c.inset),
+                            .clip(RoundedCornerShape(FlymeTokens.radiusChip)).background(c.inset),
                     ) {
                         Box(
                             Modifier.fillMaxWidth(
                                 (round + if (phase == GuessPhase.REVEALED) 1 else 0)
                                     .toFloat() / questions.size.coerceAtLeast(1))
-                                .height(6.dp).clip(RoundedCornerShape(999.dp))
+                                .height(6.dp).clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(c.emerald),
                         )
                     }
@@ -371,12 +370,10 @@ fun SceneGuessPage(vm: AppViewModel) {
                             if (phase == GuessPhase.REVEALED) {
                                 CoverImage(vm.coverOf(q.answer), q.answer.name, 96, 20)
                                 Spacer(Modifier.height(12.dp))
-                                Text("《${q.answer.name}》", fontSize = 20.sp,
-                                    lineHeight = 26.sp, fontWeight = FontWeight.Bold,
+                                Text("《${q.answer.name}》", style = FlymeType.sheetTitle, fontWeight = FontWeight.Bold,
                                     color = c.ink, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
-                                Text(q.answer.artistText, fontSize = 14.sp,
-                                    lineHeight = 19.sp, color = c.ink2)
+                                Text(q.answer.artistText, style = FlymeType.caption, color = c.ink2)
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     when {
@@ -384,7 +381,7 @@ fun SceneGuessPage(vm: AppViewModel) {
                                         pickedKey.isNullOrEmpty() -> "超时了，正确答案是它"
                                         else -> "答错了，正确答案是它"
                                     },
-                                    fontSize = 15.sp, lineHeight = 20.sp,
+                                    style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (pickedKey == q.answer.key) c.emerald else c.warn,
                                 )
@@ -409,7 +406,7 @@ fun SceneGuessPage(vm: AppViewModel) {
                                             else "正在播放前奏（$snippetSec 秒）…"
                                         else -> "这是哪首歌？还剩 $remainSec 秒"
                                     },
-                                    fontSize = 16.sp, lineHeight = 21.sp,
+                                    style = FlymeType.cardTitle,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                                 Spacer(Modifier.height(10.dp))
@@ -437,9 +434,9 @@ fun SceneGuessPage(vm: AppViewModel) {
                         }
                         Box(
                             Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                                 .background(c.surface)
-                                .border(1.5.dp, borderColor, RoundedCornerShape(18.dp))
+                                .border(1.5.dp, borderColor, RoundedCornerShape(FlymeTokens.radiusInner))
                                 .flymeClickable(
                                     "选项《${option.name}》",
                                     enabled = phase == GuessPhase.ANSWERING,
@@ -448,13 +445,11 @@ fun SceneGuessPage(vm: AppViewModel) {
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("《${option.name}》", fontSize = 16.sp,
-                                        lineHeight = 20.sp,
+                                    Text("《${option.name}》", style = FlymeType.cardTitle,
                                         fontWeight = FontWeight.SemiBold, color = c.ink,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (revealed) {
-                                        Text(option.artistText, fontSize = 13.sp,
-                                            lineHeight = 17.sp, color = c.ink2,
+                                        Text(option.artistText, style = FlymeType.caption, color = c.ink2,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }

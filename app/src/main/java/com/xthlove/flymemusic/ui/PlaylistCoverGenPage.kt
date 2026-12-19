@@ -36,7 +36,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,8 +80,7 @@ import kotlin.random.Random
  *
  * 应用后 PNG 存 filesDir/playlist-covers/<歌单id>.png +
  * 元数据存 Batch4AStore；本页歌单列表立即显示新封面。
- * 其它列表（我的/发现/歌单详情）接入时用 [UserPlaylistCoverImage]
- * 替换 CoverImage 即可，见报告待接入。
+ * 我的/发现/自建歌单详情三处已用 [UserPlaylistCoverImage] 显示生成封面。
  */
 
 private val COVER_STYLES = listOf(
@@ -94,7 +92,7 @@ private val COVER_STYLES = listOf(
 
 /**
  * 自建歌单封面图：有生成封面时显示它（按 coverVersion 失效缓存），
- * 否则回落普通 [CoverImage]。供协调者在各列表接入。
+ * 否则回落普通 [CoverImage]。我的/发现/歌单详情共用。
  */
 @Composable
 fun UserPlaylistCoverImage(
@@ -269,7 +267,7 @@ fun PlaylistCoverGenPage(vm: AppViewModel, initialPlaylistId: String = "") {
             Text(
                 "本地绘制专属封面：拼贴歌单里的真实封面，或按封面取色排版。" +
                     "当前没有 AI 生图接口，AI 只可选帮忙写副标题。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             SceneCardTitle("选择自建歌单")
@@ -283,12 +281,12 @@ fun PlaylistCoverGenPage(vm: AppViewModel, initialPlaylistId: String = "") {
             val selected = playlist?.id == p.id
             Box(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(FlymeTokens.radiusInner))
                     .background(c.surface)
                     .border(
                         if (selected) 2.dp else 1.dp,
                         if (selected) c.ink else c.hairline,
-                        RoundedCornerShape(20.dp),
+                        RoundedCornerShape(FlymeTokens.radiusInner),
                     )
                     .flymeClickable("为歌单「${p.name}」生成封面", selected = selected) {
                         selectedId = p.id
@@ -303,18 +301,18 @@ fun PlaylistCoverGenPage(vm: AppViewModel, initialPlaylistId: String = "") {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            p.name, fontSize = 16.sp, lineHeight = 20.sp,
+                            p.name, style = FlymeType.cardTitle,
                             fontWeight = FontWeight.SemiBold, color = c.ink,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "${p.tracks.size} 首" +
                                 if (coverMeta.containsKey(p.id)) " · 已用生成封面" else "",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                     }
                     if (selected) {
-                        Text("已选", fontSize = 13.sp, color = c.emerald)
+                        Text("已选", style = FlymeType.caption, color = c.emerald)
                     }
                 }
             }
@@ -357,15 +355,15 @@ fun PlaylistCoverGenPage(vm: AppViewModel, initialPlaylistId: String = "") {
                             contentDescription = "歌单「${playlist.name}」封面预览",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(300.dp)
-                                .clip(RoundedCornerShape(24.dp)),
+                                .clip(RoundedCornerShape(FlymeTokens.radiusCard)),
                         )
                     } else {
                         Box(
-                            Modifier.size(300.dp).clip(RoundedCornerShape(24.dp))
+                            Modifier.size(300.dp).clip(RoundedCornerShape(FlymeTokens.radiusCard))
                                 .background(c.inset),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(
+                            FlymeLoadingIndicator(
                                 Modifier.size(28.dp), color = c.ink, strokeWidth = 2.5.dp,
                             )
                         }
@@ -405,7 +403,7 @@ fun PlaylistCoverGenPage(vm: AppViewModel, initialPlaylistId: String = "") {
                 SceneNote("点「AI 写副标题」会把歌单名和前 10 首歌名发给当前 AI 服务；图片始终本地绘制。")
                 error?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(it, fontSize = 13.sp, lineHeight = 17.sp, color = c.warn)
+                    Text(it, style = FlymeType.caption, color = c.warn)
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

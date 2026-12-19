@@ -153,7 +153,7 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
             Text(
                 "关注的歌手发布新专辑或新歌时提醒你。数据来自网易云官方接口；" +
                     "巡演、演出信息没有可用数据源，这里只提醒新歌。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
             if (checking) {
@@ -188,14 +188,14 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("发现新歌时发本地通知", fontSize = 15.sp,
-                                lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                            Text("发现新歌时发本地通知", style = FlymeType.body, fontWeight = FontWeight.SemiBold,
                                 color = c.ink)
                             Text("通知在检查发现更新的那一刻发出，需要通知权限",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                                style = FlymeType.caption, color = c.ink2)
                         }
                         Switch(
                             checked = notifyOn,
+                            modifier = Modifier.a11ySwitch("发现新歌时发本地通知", notifyOn),
                             onCheckedChange = {
                                 notifyOn = it
                                 SceneArtistAlerts.setNotifyEnabled(vm.store, it)
@@ -249,7 +249,7 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(artist.name, fontSize = 17.sp, lineHeight = 22.sp,
+                                Text(artist.name, style = FlymeType.cardTitle,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
@@ -263,7 +263,7 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                                             "${artist.albumSize} 张专辑 · ${artist.musicSize} 首歌"
                                         else -> "尚未建立检查基线，点右上角刷新检查"
                                     },
-                                    fontSize = 13.sp, lineHeight = 17.sp,
+                                    style = FlymeType.caption,
                                     color = if (artist.hasUpdate) c.emerald else c.ink2,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
@@ -272,7 +272,7 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                                         "上次检查 " + SimpleDateFormat(
                                             "MM-dd HH:mm", Locale.CHINA)
                                             .format(Date(artist.lastCheckedAt)),
-                                        fontSize = 12.sp, lineHeight = 15.sp,
+                                        style = FlymeType.micro,
                                         color = c.ink3,
                                     )
                                 }
@@ -295,12 +295,12 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                             Spacer(Modifier.height(12.dp))
                             when {
                                 albumTracks == null ->
-                                    Text("正在加载最新专辑…", fontSize = 13.sp,
+                                    Text("正在加载最新专辑…", style = FlymeType.caption,
                                         color = c.ink2)
                                 albumError != null ->
-                                    Text(albumError!!, fontSize = 13.sp, color = c.warn)
+                                    Text(friendlyErrorMessage(albumError), style = FlymeType.caption, color = c.warn)
                                 albumTracks!!.isEmpty() ->
-                                    Text("这张专辑暂时没有可播曲目", fontSize = 13.sp,
+                                    Text("这张专辑暂时没有可播曲目", style = FlymeType.caption,
                                         color = c.ink2)
                                 else -> {
                                     val list = albumTracks!!
@@ -312,24 +312,22 @@ fun SceneArtistAlertsPage(vm: AppViewModel) {
                                     list.take(10).forEachIndexed { idx, t ->
                                         Row(
                                             Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(RoundedCornerShape(FlymeTokens.radiusCover))
                                                 .flymeClickable("播放《${t.name}》") {
-                                                    vm.player.playQueue(list, idx)
+                                                    vm.player.playClicked(list, t, idx)
                                                     content.markUpdateSeen(artist.id)
                                                 }
                                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text("${idx + 1}", fontSize = 13.sp,
+                                            Text("${idx + 1}", style = FlymeType.caption,
                                                 color = c.ink3,
                                                 modifier = Modifier.width(24.dp))
                                             Column(Modifier.weight(1f)) {
-                                                Text(t.name, fontSize = 14.sp,
-                                                    lineHeight = 18.sp, color = c.ink,
+                                                Text(t.name, style = FlymeType.caption, color = c.ink,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis)
-                                                Text(t.artistText, fontSize = 12.sp,
-                                                    lineHeight = 16.sp, color = c.ink2,
+                                                Text(t.artistText, style = FlymeType.micro, color = c.ink2,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis)
                                             }

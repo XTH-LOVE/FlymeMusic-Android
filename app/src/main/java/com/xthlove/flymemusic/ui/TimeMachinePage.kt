@@ -105,7 +105,7 @@ fun TimeMachinePage(vm: AppViewModel) {
             SubPageHeader(vm, "时光机点歌")
             Text(
                 "选一天，把那天听过的歌按当时顺序整队回放。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -133,7 +133,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                         val count = byDay[date]?.size ?: 0
                         val active = selected == date
                         Box(
-                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                            Modifier.weight(1f).clip(RoundedCornerShape(FlymeTokens.radiusInner))
                                 .background(if (active) c.ink else c.inset)
                                 .flymeClickable(
                                     "$label，${date.monthValue}月${date.dayOfMonth}日，" +
@@ -147,13 +147,13 @@ fun TimeMachinePage(vm: AppViewModel) {
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    label, fontSize = 14.sp, lineHeight = 18.sp,
+                                    label, style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (active) c.onInk else c.ink,
                                 )
                                 Text(
                                     if (count > 0) "$count 首" else "无记录",
-                                    fontSize = 11.sp, lineHeight = 14.sp,
+                                    style = FlymeType.micro,
                                     color = if (active) c.onInk else c.ink3,
                                 )
                             }
@@ -176,7 +176,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                             ) { if (canPrev) month = month.minusMonths(1) }
                             Text(
                                 "${month.year} 年 ${month.monthValue} 月",
-                                fontSize = 17.sp, lineHeight = 22.sp,
+                                style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 modifier = Modifier.weight(1f),
                                 textAlign = TextAlign.Center,
@@ -191,7 +191,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                             listOf("一", "二", "三", "四", "五", "六", "日")
                                 .forEach { w ->
                                     Text(
-                                        w, fontSize = 12.sp, lineHeight = 16.sp,
+                                        w, style = FlymeType.micro,
                                         color = c.ink3, textAlign = TextAlign.Center,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -239,7 +239,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                                             ) {
                                                 Text(
                                                     "$dayNum",
-                                                    fontSize = 15.sp, lineHeight = 18.sp,
+                                                    style = FlymeType.body,
                                                     fontWeight = if (count > 0 || isSelected)
                                                         FontWeight.SemiBold
                                                     else FontWeight.Normal,
@@ -253,7 +253,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                                                 if (count > 0) {
                                                     Text(
                                                         "$count",
-                                                        fontSize = 9.sp, lineHeight = 11.sp,
+                                                        style = FlymeType.micro,
                                                         color = if (isSelected) c.onInk
                                                         else c.emerald,
                                                     )
@@ -270,7 +270,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                                 (earliestDay?.let {
                                     "${it.year} 年 ${it.monthValue} 月 ${it.dayOfMonth} 日"
                                 } ?: "—") + "，共 ${byDay.size} 天有记录。",
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                     }
                 }
@@ -280,14 +280,14 @@ fun TimeMachinePage(vm: AppViewModel) {
                 val dateLabel = "${selected.year} 年 ${selected.monthValue} 月 " +
                     "${selected.dayOfMonth} 日"
                 Text(
-                    dateLabel, fontSize = 20.sp, lineHeight = 26.sp,
+                    dateLabel, style = FlymeType.sheetTitle,
                     fontWeight = FontWeight.Bold, color = c.ink,
                 )
                 Spacer(Modifier.height(6.dp))
                 if (dayEvents.isEmpty()) {
                     Text(
                         "这一天没有播放记录。换一个带数字的日子试试。",
-                        fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 } else {
                     val totalMin = dayEvents.sumOf { it.durationMs } / 60_000
@@ -296,7 +296,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                     Text(
                         "听了 ${dayEvents.size} 次 · 约 $totalMin 分钟" +
                             (topArtist?.let { " · 最常听 ${it.key}（${it.value} 次）" } ?: ""),
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(
@@ -309,7 +309,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                             vm.toast("正在回放 $dateLabel 的 ${queueTracks.size} 首")
                         }
                         Box(
-                            Modifier.clip(RoundedCornerShape(999.dp))
+                            Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                 .background(if (dedupe) c.ink else c.inset)
                                 .flymeClickable(
                                     if (dedupe) "已去重，点按恢复含重复" else "去重：同一首只留一次",
@@ -318,7 +318,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                         ) {
                             Text(
                                 if (dedupe) "已去重" else "去重",
-                                fontSize = 13.sp, lineHeight = 17.sp,
+                                style = FlymeType.caption,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (dedupe) c.onInk else c.ink2,
                             )
@@ -328,7 +328,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "当天记录超过 200 次，回放队列只取前 200 首。",
-                            fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                            style = FlymeType.micro, color = c.ink3,
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -347,7 +347,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                 FlymeCard(
                     Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     onClick = {
-                        if (track != null) vm.player.playQueue(queueTracks, i)
+                        if (track != null) vm.player.playClicked(queueTracks, track, i)
                     },
                     clickLabel = "从《${ev.name}》开始回放这一天",
                 ) {
@@ -358,7 +358,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                         Text(
                             java.time.Instant.ofEpochMilli(ev.at)
                                 .atZone(zone).format(timeFmt),
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink3,
+                            style = FlymeType.caption, color = c.ink3,
                             modifier = Modifier.size(width = 48.dp, height = 20.dp),
                         )
                         CoverImage(
@@ -368,20 +368,20 @@ fun TimeMachinePage(vm: AppViewModel) {
                         Spacer(Modifier.size(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                ev.name, fontSize = 16.sp, lineHeight = 20.sp,
+                                ev.name, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isCurrent) c.emerald else c.ink,
                                 maxLines = 1,
                             )
                             Text(
                                 "${ev.artist} · ${Track.SOURCE_LABELS[ev.source] ?: ev.source}",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                                 maxLines = 1,
                             )
                         }
                         if (ev.trackKey !in trackIndex) {
                             Text(
-                                "重新解析", fontSize = 11.sp, lineHeight = 14.sp,
+                                "重新解析", style = FlymeType.micro,
                                 color = c.ink3,
                             )
                         }
@@ -397,7 +397,7 @@ fun TimeMachinePage(vm: AppViewModel) {
                             "失败时播放器会直接报错。"
                     else
                         "当天的歌都能在收藏/最近/歌单里对上完整信息，封面与直链照常解析。",
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                    style = FlymeType.micro, color = c.ink3,
                 )
             }
         }

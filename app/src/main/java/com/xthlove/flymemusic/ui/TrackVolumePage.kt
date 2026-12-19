@@ -65,7 +65,7 @@ fun TrackVolumePage(vm: AppViewModel) {
             Text(
                 "有些歌录得特别响、有些又偏小。把太响的歌在这里调低一次，" +
                     "以后每次播到它都会自动按这个音量播放。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
 
@@ -86,19 +86,19 @@ fun TrackVolumePage(vm: AppViewModel) {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    current.name, fontSize = 17.sp, lineHeight = 22.sp,
+                                    current.name, style = FlymeType.cardTitle,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    current.artistText, fontSize = 13.sp, lineHeight = 17.sp,
+                                    current.artistText, style = FlymeType.caption,
                                     color = c.ink2, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Text(
                                 "${(currentFactor * 100).roundToInt()}%",
-                                fontSize = 20.sp, lineHeight = 26.sp,
+                                style = FlymeType.sheetTitle,
                                 fontWeight = FontWeight.Bold,
                                 color = if (currentFactor < 0.995f) c.emerald else c.ink,
                             )
@@ -147,13 +147,13 @@ fun TrackVolumePage(vm: AppViewModel) {
                             } else {
                                 "当前是原始音量（100%）。往左拖调低，松手自动记住。"
                             },
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                         if (currentFactor < 0.995f) {
                             Spacer(Modifier.height(12.dp))
                             Box(
                                 Modifier.height(44.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                                     .background(c.inset)
                                     .flymeClickable("清除这首歌的音量记忆，恢复原始音量") {
                                         TrackVolumeEngine.setForCurrent(current, 1f)
@@ -163,7 +163,7 @@ fun TrackVolumePage(vm: AppViewModel) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    "恢复原始音量", fontSize = 14.sp, lineHeight = 18.sp,
+                                    "恢复原始音量", style = FlymeType.body,
                                     fontWeight = FontWeight.SemiBold, color = c.ink,
                                 )
                             }
@@ -183,25 +183,25 @@ fun TrackVolumePage(vm: AppViewModel) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                entry.name, fontSize = 16.sp, lineHeight = 20.sp,
+                                entry.name, style = FlymeType.cardTitle,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "${entry.artist} · ${batch3BDateTimeText(entry.updatedAt)} 调的" +
                                     if (entry.key == current?.key) " · 正在播放" else "",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                style = FlymeType.caption, color = c.ink2,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Text(
                             "${(entry.factor * 100).roundToInt()}%",
-                            fontSize = 17.sp, lineHeight = 22.sp,
+                            style = FlymeType.cardTitle,
                             fontWeight = FontWeight.Bold, color = c.emerald,
                         )
                         Spacer(Modifier.width(6.dp))
                         Box(
-                            Modifier.size(40.dp)
+                            Modifier.size(48.dp)
                                 .flymeClickable("清除《${entry.name}》的音量记忆") {
                                     TrackVolumeEngine.clearFor(entry.key)
                                     vm.toast("已清除《${entry.name}》的音量记忆")

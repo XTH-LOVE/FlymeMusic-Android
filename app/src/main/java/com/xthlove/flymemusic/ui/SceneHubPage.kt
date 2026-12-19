@@ -13,14 +13,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Album
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -28,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.SceneSleepSession
 import com.xthlove.flymemusic.data.SceneTogetherSession
 
@@ -50,6 +55,7 @@ data object SceneArtistAlerts : Screen
 /** 场景中心：六个场景的统一入口，协调者只需在「我的」加一行进这里。 */
 @Composable
 fun SceneHubPage(vm: AppViewModel) {
+    var showFeatureSearch by remember { mutableStateOf(false) }
     val c = LocalFlyme.current
     val together by SceneTogetherSession.state.collectAsState()
     val sleep by SceneSleepSession.state.collectAsState()
@@ -66,69 +72,142 @@ fun SceneHubPage(vm: AppViewModel) {
         item {
             SubPageHeader(vm, "听歌场景")
             Text(
-                "一起听、猜歌、睡眠、跑步、回忆与歌手提醒，都用你的真实曲库和播放记录。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                "按场景听歌，都用你的曲库和播放记录。",
+                style = FlymeType.caption, color = c.ink2,
             )
+            Spacer(Modifier.height(12.dp))
+            FeatureSearchBar { showFeatureSearch = true }
+            if (showFeatureSearch) {
+                FeatureSearchSheet(vm) { showFeatureSearch = false }
+            }
             Spacer(Modifier.height(16.dp))
             FlymeCard(Modifier.fillMaxWidth()) {
+                HubGroupLabel("一起与对局", first = true)
                 EntryRow(
                     Icons.Outlined.Groups, "一起听",
                     when {
-                        together.isHost -> "我是房主 · 成员登记 ${together.members.size} 人"
-                        together.isInRoom -> "同步中 · 已校正 ${together.corrections} 次"
-                        else -> "创建房间，链接/口令加入同队列同进度"
+                        together.isHost -> "同队列同进度一起听 · 我是房主 ${together.members.size} 人"
+                        together.isInRoom -> "同队列同进度一起听 · 同步中"
+                        else -> "建房发口令，同队列同进度一起听"
                     },
-                ) { vm.navigate(SceneTogether()) }
+                ) { content.recordFeatureUse("together"); vm.navigate(SceneTogether()) }
                 EntryRow(
                     Icons.Outlined.Quiz, "猜歌游戏",
-                    if (favorites.size >= 4) "从你的收藏出题，听前奏猜歌名"
-                    else "听前奏猜歌名，四选一计分",
-                ) { vm.navigate(SceneGuess) }
+                    if (favorites.size >= 4) "从你的收藏出题，听前奏四选一猜歌名"
+                    else "听前奏四选一猜歌名计分",
+                ) { content.recordFeatureUse("guess"); vm.navigate(SceneGuess) }
+                HubGroupLabel("场景陪伴")
                 EntryRow(
                     Icons.Outlined.Bedtime, "睡眠电台",
-                    if (sleep.running) "运行中 · 还剩 ${sleep.remainSec / 60} 分钟"
+                    if (sleep.running) "定时渐弱助眠 · 还剩 ${sleep.remainSec / 60} 分钟"
                     else "定时渐弱到停止，可叠雨声海浪",
-                ) { vm.navigate(SceneSleep) }
+                ) { content.recordFeatureUse("sleep"); vm.navigate(SceneSleep) }
                 EntryRow(
                     Icons.Outlined.DirectionsRun, "跑步配速",
-                    "按步频 BPM 选歌，传感器实测步频",
-                ) { vm.navigate(SceneRun) }
+                    "按实测步频选配速歌，跑起来不掉队",
+                ) { content.recordFeatureUse("run"); vm.navigate(SceneRun) }
+                HubGroupLabel("记录与提醒")
                 EntryRow(
                     Icons.Outlined.PhotoAlbum, "回忆相册",
-                    if (events.isEmpty()) "按年月整理你最爱听的歌"
-                    else "已记录 ${events.size} 次播放，按月成册",
-                ) { vm.navigate(SceneMemory) }
+                    if (events.isEmpty()) "按年月翻你最爱听的歌"
+                    else "按月翻听歌回忆 · 已记录 ${events.size} 次",
+                ) { content.recordFeatureUse("memory"); vm.navigate(SceneMemory) }
                 EntryRow(
                     Icons.Outlined.NotificationsActive, "歌手动态提醒",
                     when {
-                        follows.isEmpty() -> "关注歌手后，新歌在这里提醒"
-                        updateCount > 0 -> "$updateCount 位歌手有新作品"
-                        else -> "关注 ${follows.size} 位 · 只提醒新歌新专辑"
+                        follows.isEmpty() -> "关注歌手，新歌新专辑在这里提醒"
+                        updateCount > 0 -> "关注歌手有新作 · $updateCount 位更新"
+                        else -> "关注歌手的新歌提醒 · 已关注 ${follows.size} 位"
                     },
-                ) { vm.navigate(SceneArtistAlerts) }
+                ) { content.recordFeatureUse("artist-alerts"); vm.navigate(SceneArtistAlerts) }
             }
-            Spacer(Modifier.height(14.dp))
+            RecentFeaturesRow(vm, content)
+            SectionTitle("全部玩法中心")
+            FlymeCard(Modifier.fillMaxWidth()) {
+                EntryRow(
+                    Icons.Outlined.AutoAwesome, "创意玩法",
+                    "心电图、分耳、哼唱、天气与手账",
+                ) {
+                    content.recordFeatureUse("creative-a")
+                    vm.navigate(CreativeAHub)
+                }
+                EntryRow(
+                    Icons.Outlined.CalendarMonth, "时光与拼图",
+                    "时光机、封面墙与播放小机关",
+                ) {
+                    content.recordFeatureUse("creative-b")
+                    vm.navigate(CreativeBHub)
+                }
+                EntryRow(
+                    Icons.Outlined.CardGiftcard, "听歌实验室",
+                    "盲盒、足迹、歌词成诗与副歌循环",
+                ) {
+                    content.recordFeatureUse("batch3b")
+                    vm.navigate(Batch3BHub)
+                }
+                EntryRow(
+                    Icons.Outlined.Timer, "心情与专注",
+                    "日记配乐、歌词壁纸与番茄钟",
+                ) {
+                    content.recordFeatureUse("batch4a")
+                    vm.navigate(Batch4AHub)
+                }
+                EntryRow(
+                    Icons.Outlined.Album, "听歌小玩法",
+                    "黑胶做旧、歌词学习、生日与车载",
+                ) {
+                    content.recordFeatureUse("batchb")
+                    vm.navigate(BatchBHub)
+                }
+                EntryRow(
+                    Icons.Outlined.Image, "海报与挑战",
+                    "歌词海报、每日猜歌与桌面歌词",
+                ) {
+                    content.recordFeatureUse("batch5")
+                    vm.navigate(Batch5Hub)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             Text(
-                "说明：一起听是无服务器的链接同步（房主切歌需重新发链接）；" +
-                    "歌手提醒只查新歌，巡演没有数据源；跑步选歌没有真实 BPM 数据时" +
-                    "用节奏关键词搜索兜底。各页内都有如实标注。",
-                fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3,
+                "一起听为 6 位口令建房实时同步；歌手提醒只查新歌；" +
+                    "跑步无真实 BPM 时用节奏关键词兜底。",
+                style = FlymeType.micro, color = c.ink3,
             )
         }
     }
+}
+
+/**
+ * Hub 入口卡内分组标签：micro 小字 + 发丝线分隔，仍是一张卡、
+ * 不另起卡片叠阴影（去塑料）。各玩法中心共用。
+ */
+@Composable
+internal fun HubGroupLabel(text: String, first: Boolean = false) {
+    val c = LocalFlyme.current
+    if (!first) {
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .height(0.5.dp).background(c.hairline),
+        )
+    }
+    Text(
+        text, style = FlymeType.micro, fontWeight = FontWeight.Medium,
+        color = c.ink3,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+    )
 }
 
 /** 场景页共用小标题行（避免各页重复写样式）。 */
 @Composable
 internal fun SceneNote(text: String) {
     val c = LocalFlyme.current
-    Text(text, fontSize = 12.sp, lineHeight = 16.sp, color = c.ink3)
+    Text(text, style = FlymeType.micro, color = c.ink3)
 }
 
 @Composable
 internal fun SceneCardTitle(text: String) {
     val c = LocalFlyme.current
-    Text(text, fontSize = 16.sp, lineHeight = 20.sp,
+    Text(text, style = FlymeType.cardTitle,
         fontWeight = FontWeight.SemiBold, color = c.ink)
 }
 
@@ -144,13 +223,13 @@ internal fun SceneChips(options: List<String>, selected: Int, onSelect: (Int) ->
         options.forEachIndexed { i, label ->
             val active = i == selected
             Box(
-                Modifier.clip(RoundedCornerShape(999.dp))
+                Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                     .background(if (active) c.ink else c.inset)
                     .flymeClickable(label, selected = active) { onSelect(i) }
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text(
-                    label, fontSize = 14.sp, lineHeight = 18.sp,
+                    label, style = FlymeType.body,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) c.onInk else c.ink2,
                 )

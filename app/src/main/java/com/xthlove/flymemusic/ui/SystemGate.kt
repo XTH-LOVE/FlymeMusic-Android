@@ -38,13 +38,14 @@ object SystemGates {
     val LOCATION = SystemGateSpec(
         "location", "使用你的位置",
         "天气电台和听歌足迹需要大致位置来查当地天气、记录城市级足迹。" +
-            "只取粗略位置，坐标只发给 Open-Meteo 查天气，不上传轨迹、不后台定位。" +
+            "只取粗略位置，坐标只发给天气服务查天气，不上传轨迹、不后台定位。" +
             "不给也可以手动选城市。",
     )
     val OVERLAY = SystemGateSpec(
         "overlay", "在其他应用上层显示",
-        "桌面歌词悬浮窗需要在其他应用上方显示当前歌词行，需要到系统设置里" +
-            "手动允许「显示在其他应用的上层」。只显示歌词，可拖动、点 ✕ 关闭。",
+        "桌面歌词和宠物悬浮窗需要在其他应用上方显示，需要到系统设置里" +
+            "手动允许「显示在其他应用的上层」。两个窗共用这一项权限、" +
+            "可同时开启，只显示歌词与播放面板，可拖动、随时关闭。",
     )
     val NOTIFICATIONS = SystemGateSpec(
         "notifications", "发送通知",
@@ -86,6 +87,12 @@ object SystemGates {
         "wallpaper", "设置系统壁纸",
         "歌词壁纸会把生成的图片设为桌面或锁屏壁纸，替换你现在的壁纸。" +
             "只在你点「设为壁纸」时执行，随时可在系统设置里换回。",
+    )
+    val HEART_RATE = SystemGateSpec(
+        "heartRate", "读取心率传感器",
+        "跑步配速可用设备心率传感器（若有）读当前心率，按心率区间建议" +
+            "选歌 BPM。只在跑步页打开时读取，不记录、不上传；" +
+            "没有传感器或不给权限也可以手动输入心率。",
     )
     val ACTIVITY = SystemGateSpec(
         "activityRecognition", "识别运动状态",
@@ -157,7 +164,7 @@ fun SystemGateHost(vm: AppViewModel) {
         title = {
             Text(
                 "首次使用确认 · ${req.spec.title}",
-                fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold,
+                style = FlymeType.title, fontWeight = FontWeight.SemiBold,
                 color = c.ink,
             )
         },
@@ -165,7 +172,7 @@ fun SystemGateHost(vm: AppViewModel) {
             Text(
                 req.spec.purpose + "\n\n确认后才会向系统申请；拒绝后不再反复弹出，" +
                     "可在设置里重置。",
-                fontSize = 14.sp, lineHeight = 20.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
         },
         confirmButton = {

@@ -74,7 +74,33 @@ fun SceneSleepPage(vm: AppViewModel) {
             SubPageHeader(vm, "睡眠电台")
             Text(
                 "设定时长后音乐会慢慢变小声，最后停下；可以叠一层本地合成的雨声或海浪。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
+            )
+            Spacer(Modifier.height(16.dp))
+            // 29 睡眠月亮：运行中按真实剩余时间升起，渐弱同步收暗；
+            // 未开始时停在山后低位预览，不假装已有进度
+            val motionIntensity = rememberFlymeMotionIntensity()
+            val moonProgress = if (session.running && session.totalMin > 0) {
+                val totalSec = session.totalMin * 60f
+                (1f - session.remainSec / totalSec).coerceIn(0f, 1f)
+            } else {
+                0.06f
+            }
+            SleepMoonScene(
+                progress = moonProgress,
+                fadeFactor = if (session.running) session.fadeFactor else 1f,
+                intensity = motionIntensity,
+                modifier = Modifier.fillMaxWidth().height(168.dp),
+                showPercent = session.running,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (session.running) {
+                    "月亮随定时进度升起，渐弱时月光同步变暗"
+                } else {
+                    "开始后月亮会随剩余时间慢慢升起"
+                },
+                style = FlymeType.micro, color = c.ink3,
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -95,12 +121,12 @@ fun SceneSleepPage(vm: AppViewModel) {
                             "后停止 · 共 ${session.totalMin} 分钟 · 最后 ${session.fadeMin} 分钟渐弱" +
                                 if (session.ambient != SceneAmbient.NONE)
                                     " · ${session.ambient.label}" else "",
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                         )
                         if (session.fadeFactor < 1f) {
                             Spacer(Modifier.height(6.dp))
                             Text("正在渐弱，当前音量约 ${(session.fadeFactor * 100).toInt()}%",
-                                fontSize = 13.sp, lineHeight = 17.sp, color = c.emerald)
+                                style = FlymeType.caption, color = c.emerald)
                         }
                         if (session.ambient != SceneAmbient.NONE) {
                             Spacer(Modifier.height(14.dp))
@@ -108,7 +134,7 @@ fun SceneSleepPage(vm: AppViewModel) {
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("环境音", fontSize = 14.sp, color = c.ink2)
+                                Text("环境音", style = FlymeType.caption, color = c.ink2)
                                 Spacer(Modifier.width(12.dp))
                                 Slider(
                                     value = session.ambientVolume,
@@ -118,7 +144,9 @@ fun SceneSleepPage(vm: AppViewModel) {
                                     },
                                     onValueChangeFinished = { persist() },
                                     valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).a11ySlider(
+                                        "环境音音量", "${(session.ambientVolume * 100).toInt()}%",
+                                    ),
                                     colors = SliderDefaults.colors(
                                         thumbColor = c.ink, activeTrackColor = c.ink,
                                         inactiveTrackColor = c.inset),
@@ -176,20 +204,22 @@ fun SceneSleepPage(vm: AppViewModel) {
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("环境音量", fontSize = 14.sp, color = c.ink2)
+                            Text("环境音量", style = FlymeType.caption, color = c.ink2)
                             Spacer(Modifier.width(12.dp))
                             Slider(
                                 value = ambientVolume,
                                 onValueChange = { ambientVolume = it },
                                 onValueChangeFinished = { persist() },
                                 valueRange = 0f..1f,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).a11ySlider(
+                                    "环境音音量", "${(ambientVolume * 100).toInt()}%",
+                                ),
                                 colors = SliderDefaults.colors(
                                     thumbColor = c.ink, activeTrackColor = c.ink,
                                     inactiveTrackColor = c.inset),
                             )
                             Text("${(ambientVolume * 100).toInt()}%",
-                                fontSize = 13.sp, color = c.ink2)
+                                style = FlymeType.caption, color = c.ink2)
                         }
                     }
                     Spacer(Modifier.height(16.dp))

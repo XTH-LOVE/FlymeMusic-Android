@@ -71,7 +71,7 @@ internal fun sceneMemoryMonths(
             artists = listOf(e.artist),
             album = "",
             source = e.source.ifBlank { "netease" },
-            durationMs = e.durationMs,
+            durationMs = 0L, // 0.3.0起事件时长为真实聆听毫秒，非曲长，未知曲长置0
         )
     }
     val cal = Calendar.getInstance()
@@ -132,7 +132,7 @@ private fun CoverCollage(vm: AppViewModel, tracks: List<Track>, name: String) {
     val covers = tracks.take(4)
     Box(
         Modifier.fillMaxWidth().aspectRatio(1.6f)
-            .clip(RoundedCornerShape(18.dp)),
+            .clip(RoundedCornerShape(FlymeTokens.radiusInner)),
     ) {
         when {
             covers.isEmpty() -> Box(Modifier.fillMaxSize().background(LocalFlyme.current.inset), contentAlignment = Alignment.Center) { Text(name, color = LocalFlyme.current.ink3) }
@@ -169,15 +169,16 @@ private fun CoverCollage(vm: AppViewModel, tracks: List<Track>, name: String) {
 private fun CollageCell(vm: AppViewModel, track: Track) {
     val c = LocalFlyme.current
     val url = vm.coverOf(track)
+    val cellRequest = rememberSizedImageRequest(url, 360)
     Box(
         Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp)).background(c.inset),
         contentAlignment = Alignment.Center,
     ) {
-        if (url.isNotBlank()) {
-            AsyncImage(url, null, Modifier.fillMaxSize(),
+        if (cellRequest != null) {
+            AsyncImage(cellRequest, null, Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop)
         } else {
-            Text(track.name.take(1).ifBlank { "♪" }, fontSize = 28.sp,
+            Text(track.name.take(1).ifBlank { "♪" }, style = FlymeType.headline,
                 fontWeight = FontWeight.SemiBold, color = c.ink3)
         }
     }
@@ -197,7 +198,7 @@ fun SceneMemoryPage(vm: AppViewModel) {
             SubPageHeader(vm, "回忆相册")
             Text(
                 "按年月整理你的播放记录，每月最爱听的歌自动成册。",
-                fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                style = FlymeType.caption, color = c.ink2,
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -229,19 +230,19 @@ fun SceneMemoryPage(vm: AppViewModel) {
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text("${m.year} 年 ${m.month} 月",
-                                    fontSize = 18.sp, lineHeight = 23.sp,
+                                    style = FlymeType.title,
                                     fontWeight = FontWeight.Bold, color = c.ink)
                                 Text(
                                     "播放 ${m.playCount} 次 · ${m.activeDays} 天在听 · " +
                                         "约 ${"%.1f".format(m.listenMs / 3_600_000.0)} 小时" +
                                         if (m.topArtist.isNotBlank())
                                             " · 最常听 ${m.topArtist}" else "",
-                                    fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                                    style = FlymeType.caption, color = c.ink2,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 m.tracks.firstOrNull()?.let { (top, count) ->
                                     Text("本月最爱《${top.name}》· $count 次",
-                                        fontSize = 13.sp, lineHeight = 17.sp,
+                                        style = FlymeType.caption,
                                         color = c.emerald,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -290,7 +291,7 @@ fun SceneMemoryMonthPage(vm: AppViewModel, year: Int, month: Int) {
                         "${data.tracks.size} 首不同的歌" +
                         if (data.topArtist.isNotBlank())
                             " · 最常听 ${data.topArtist}" else "",
-                    fontSize = 14.sp, lineHeight = 19.sp, color = c.ink2,
+                    style = FlymeType.caption, color = c.ink2,
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -312,7 +313,7 @@ fun SceneMemoryMonthPage(vm: AppViewModel, year: Int, month: Int) {
                 FlymeCard(
                     Modifier.fillMaxWidth().padding(bottom = 10.dp),
                     onClick = {
-                        vm.player.playQueue(data.tracks.map { it.first }, i)
+                        vm.player.playClicked(data.tracks.map { it.first }, track, i)
                     },
                     clickLabel = "播放《${track.name}》，本月听了 $count 次",
                 ) {
@@ -320,21 +321,21 @@ fun SceneMemoryMonthPage(vm: AppViewModel, year: Int, month: Int) {
                         Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("${i + 1}", fontSize = 16.sp, lineHeight = 20.sp,
+                        Text("${i + 1}", style = FlymeType.cardTitle,
                             fontWeight = FontWeight.Bold,
                             color = if (i < 3) c.emerald else c.ink3,
                             modifier = Modifier.width(28.dp))
                         CoverImage(vm.coverOf(track), track.name, 48, 10)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(track.name, fontSize = 15.sp, lineHeight = 19.sp,
+                            Text(track.name, style = FlymeType.body,
                                 fontWeight = FontWeight.SemiBold, color = c.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(track.artistText, fontSize = 13.sp, lineHeight = 17.sp,
+                            Text(track.artistText, style = FlymeType.caption,
                                 color = c.ink2, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
-                        Text("$count 次", fontSize = 13.sp, lineHeight = 17.sp,
+                        Text("$count 次", style = FlymeType.caption,
                             color = c.ink2)
                     }
                 }

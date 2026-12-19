@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,7 +56,7 @@ fun SceneTogetherHomeEntry(vm: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
+                Modifier.size(48.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile))
                     .background(if (session.isInRoom) c.emerald else c.inset),
                 contentAlignment = Alignment.Center,
             ) {
@@ -69,24 +70,33 @@ fun SceneTogetherHomeEntry(vm: AppViewModel) {
                 Text(
                     when {
                         session.isHost -> "一起听 · 我是房主"
+                        // 房主已离开就别再写「同步中」，免得以为还在跟播
+                        session.isInRoom && session.hostLeft ->
+                            "一起听 · 房主已离开"
                         session.isInRoom -> "一起听 · 同步中"
                         else -> "一起听"
                     },
-                    fontSize = 16.sp, lineHeight = 20.sp,
+                    style = FlymeType.cardTitle,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                 )
                 Text(
                     when {
                         session.isInRoom ->
                             "${session.room?.roomName?.ifBlank { "房间 ${session.roomId}" } ?: ""}" +
-                                " · 成员登记 ${session.members.size} 人" +
+                                " · 口令 ${session.shortCode.ifBlank { session.roomId }}" +
+                                " · 成员 ${session.members.size} 人" +
+                                (if (session.isHost && session.requests.isNotEmpty())
+                                    " · ${session.requests.size} 条申请待审批" else "") +
+                                (if (session.unreadChat > 0)
+                                    " · ${session.unreadChat} 条未读聊天" else "") +
+                                (if (session.hostLeft) " · 房主已离开" else "") +
                                 if (session.silent) " · 静默共听" else ""
-                        else -> "创建房间或用链接/口令加入，同队列同进度"
+                        else -> "创建房间发邀请链接，或用 6 位口令加入，实时同队列同进度"
                     },
-                    fontSize = 12.sp, lineHeight = 16.sp, color = c.ink2,
+                    style = FlymeType.micro, color = c.ink2,
                 )
             }
-            Text("›", fontSize = 22.sp, lineHeight = 28.sp, color = c.ink3)
+            Text("›", style = FlymeType.titleLarge, color = c.ink3)
         }
     }
 }
@@ -100,7 +110,7 @@ fun SceneTogetherPlayerButton(
     val c = LocalFlyme.current
     val session by SceneTogetherSession.state.collectAsState()
     Box(
-        Modifier.size(44.dp)
+        Modifier.size(48.dp)
             .flymeClickable(
                 if (session.isInRoom) "一起听同步中，打开房间" else "打开一起听",
             ) {
@@ -115,10 +125,29 @@ fun SceneTogetherPlayerButton(
             modifier = Modifier.size(24.dp),
         )
         if (session.isInRoom) {
-            Box(
-                Modifier.align(Alignment.TopEnd).size(8.dp)
-                    .clip(RoundedCornerShape(999.dp)).background(c.emerald),
-            )
+            // 未读聊天时角标变数字，否则只是一个同步中圆点
+            if (session.unreadChat > 0) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                        .background(c.warn)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (session.unreadChat > 99) "99+"
+                        else "${session.unreadChat}",
+                        style = FlymeType.micro,
+                        fontWeight = FontWeight.Bold, color = Color.White,
+                    )
+                }
+            } else {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(8.dp)
+                        .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                        .background(c.emerald),
+                )
+            }
         }
     }
 }
@@ -132,7 +161,7 @@ fun SceneTogetherPlayerChip(
     val c = LocalFlyme.current
     val session by SceneTogetherSession.state.collectAsState()
     Row(
-        Modifier.clip(RoundedCornerShape(999.dp))
+        Modifier.minTouchTarget().clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(if (session.isInRoom) c.emerald else c.inset)
             .flymeClickable("打开一起听") {
                 onBeforeNavigate()
@@ -153,7 +182,7 @@ fun SceneTogetherPlayerChip(
                 session.isInRoom -> "一起听中"
                 else -> "一起听"
             },
-            fontSize = 12.sp, lineHeight = 16.sp,
+            style = FlymeType.micro,
             fontWeight = FontWeight.SemiBold,
             color = if (session.isInRoom) c.onInk else c.ink,
         )

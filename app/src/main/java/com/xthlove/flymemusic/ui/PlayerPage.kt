@@ -1,6 +1,7 @@
 package com.xthlove.flymemusic.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,11 +39,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -51,8 +54,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -70,8 +76,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import com.xthlove.flymemusic.data.ContentApi
 import com.xthlove.flymemusic.data.LyricLine
+import com.xthlove.flymemusic.data.formatCount
+import com.xthlove.flymemusic.data.guestMode
 import com.xthlove.flymemusic.player.EQ_PRESETS
 import com.xthlove.flymemusic.player.PlayMode
 import kotlinx.coroutines.delay
@@ -100,8 +110,23 @@ fun VinylDisc(
     motionEnabled: Boolean = true,
     animatorScale: Float = 1f,
     beat: State<BeatVisuals>? = null,
+    /** 封面飞入转场期间中心封面的透明度（AppRoot 驱动，绘制层读取）：
+     *  克隆封面飞行中真封面隐藏、落点重合时交叉淡化，杜绝双显闪烁。 */
+    coverAlpha: State<Float>? = null,
+    /** 中心封面在根坐标系的实测 bounds（飞入克隆层的落点，不再估算）；
+     *  唱片离场（关闭播放页/旋转重组）回报 null 清旧 bounds，
+     *  克隆层不再拿过期落点错位飞行。 */
+    onCoverBounds: ((androidx.compose.ui.geometry.Rect?) -> Unit)? = null,
+    /** 与 AppRoot 克隆层共享的旋转角：克隆落点时转到与真封面
+     *  同一角度交叉淡化，不再正着飞进来、落点跳成斜的。 */
+    sharedRotation: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>? = null,
+    /** 动效强度 2/1/0：呼吸是装饰循环只在拉满档跑，节拍律动
+     *  是真实频谱数据，克制档保留但幅度乘 amplitude。 */
+    motionIntensity: Int = 2,
 ) {
-    val rotation = remember { Animatable(0f) }
+    val ownRotation = remember { Animatable(0f) }
+    val rotation = sharedRotation ?: ownRotation
+    DisposableEffect(Unit) { onDispose { onCoverBounds?.invoke(null) } }
     LaunchedEffect(isPlaying, motionEnabled, animatorScale) {
         if (isPlaying && motionEnabled) {
             val period = (14000f / animatorScale.coerceIn(0.25f, 2f)).toInt()
@@ -115,22 +140,73 @@ fun VinylDisc(
     }
     val armAngle by animateFloatAsState(
         if (isPlaying) 0f else -22f,
-        tween(if (motionEnabled) 600 else 0), label = "tonearm",
+        FlymeMotion.tweenSlow(motionEnabled), label = "tonearm",
+    )
+    // 22 封面呼吸形变：播放时盘面胀到 1、暂停收至 0.985 弹簧落位，
+    // 与呼吸正弦/节拍胀缩在同一 graphicsLayer 里相乘，不打架
+    val playSettle by animateFloatAsState(
+        if (isPlaying) 1.02f else 0.95f,
+        FlymeMotion.springGentle(motionEnabled), label = "discPlaySettle",
     )
     Box(modifier, contentAlignment = Alignment.Center) {
-        // 玻璃卡（深色模式压暗，避免白雾盖住取色底）
-        Box(
-            Modifier.fillMaxSize()
-                .clip(RoundedCornerShape(36.dp))
-                .background(Color.White.copy(alpha = if (dark) 0.05f else 0.12f))
-                .border(
-                    1.dp,
-                    Color.White.copy(alpha = if (dark) 0.12f else 0.38f),
-                    RoundedCornerShape(36.dp),
-                )
-        )
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val discSize = min(maxWidth.value, maxHeight.value) * 0.82f
+            // 平板/横屏封顶，避免唱片无限放大挤压信息区
+            val discSize = (min(maxWidth.value, maxHeight.value) * 0.86f)
+                .coerceAtMost(520f)
+            // 玻璃托盘（真机反馈「之前那块玻璃没了」——大改时玻璃相框被删）：
+            // 唱片落在一块半透明玻璃上，取色底透上来，顶边高光、柔影定形；
+            // 托盘比盘面大一圈，圆角与全站大圆角同语言。深浅各一档透明度，
+            // 只作衬底不承载文字，无对比度风险。
+            val trayShape = RoundedCornerShape((discSize * 0.15f).dp)
+            val flyme = LocalFlyme.current
+            Box(
+                Modifier.size((discSize * 1.10f).dp)
+                    .shadow(
+                        if (flyme.flat) 0.dp else 18.dp, trayShape,
+                        ambientColor = Color(0x14111114), spotColor = Color(0x14111114),
+                    )
+                    .clip(trayShape)
+                    .background(
+                        // 深色托盘可见性：旧档白 10%→4% 叠深底几乎
+                        // 融进背景、托盘形同不存在；现深色 18%→9%
+                        // 并带一丝取色，OLED 纯黑上也立得住。
+                        // 平面主题纯色 inset 托盘，不套玻璃渐变。
+                        if (flyme.flat) SolidColor(flyme.inset)
+                        else Brush.verticalGradient(
+                            if (dark) listOf(
+                                androidx.compose.ui.graphics.lerp(
+                                    Color.White.copy(alpha = 0.18f),
+                                    palette.bgGlowPrimary.copy(alpha = 0.18f), 0.35f,
+                                ),
+                                Color.White.copy(alpha = 0.09f),
+                            ) else listOf(
+                                Color.White.copy(alpha = 0.52f),
+                                Color.White.copy(alpha = 0.30f),
+                            )
+                        )
+                    )
+                    .then(
+                        if (flyme.flat) Modifier else Modifier.background(
+                            // 顶部反光带：上 40% 渐隐白光，玻璃受光面
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (dark) 0.14f else 0.32f),
+                                0.4f to Color.White.copy(alpha = 0f),
+                                1f to Color.White.copy(alpha = 0f),
+                            )
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        if (flyme.flat) SolidColor(flyme.hairline)
+                        else Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (dark) 0.48f else 0.85f),
+                                Color.White.copy(alpha = if (dark) 0.16f else 0.30f),
+                            )
+                        ),
+                        trayShape,
+                    )
+            )
             // 鼓点光晕（唱片背后）：真实频谱驱动，绘制层读取不重组
             if (motionEnabled && beat != null) {
                 BeatGlow(
@@ -143,15 +219,20 @@ fun VinylDisc(
                 Modifier.size(discSize.dp)
                     .graphicsLayer {
                         rotationZ = rotation.value % 360f
-                        if (motionEnabled) {
-                            // 呼吸（慢正弦 ±0.8%）+ 鼓点胀缩（真实频谱，
-                            // 上限约 +2.2%）：克制律动，不蹦迪
-                            var scale = 1f
-                            if (phase != null) {
-                                scale += sin((phase.value / 8f * 2 * PI).toFloat()) * 0.008f
+                        // 飞入转场期间停呼吸/鼓点缩放：克隆按实测
+                        // bounds 飞，盘面再胀缩落点尺寸就对不上
+                        val inFly = coverAlpha != null && coverAlpha.value < 1f
+                        if (motionEnabled && !inFly) {
+                            // 呼吸（慢正弦，拉满档 ±1.1%，装饰循环
+                            // 克制档停）+ 鼓点胀缩（真实频谱，上限约
+                            // +2.2%×amplitude）+ 播放/暂停形变落位
+                            var scale = playSettle
+                            if (phase != null && motionIntensity >= 2 && isPlaying) {
+                                scale += sin((phase.value / 8f * 2 * PI).toFloat()) * 0.011f
                             }
+                            val beatAmp = FlymeMotion.amplitude(motionIntensity)
                             beat?.value?.let { v ->
-                                scale += v.pulse * 0.016f + v.bass * 0.006f
+                                scale += (v.pulse * 0.016f + v.bass * 0.006f) * beatAmp
                             }
                             scaleX = scale; scaleY = scale
                         }
@@ -167,7 +248,8 @@ fun VinylDisc(
                         brush = Brush.sweepGradient(
                             colors = listOf(
                                 palette.vinyl, palette.vinylSecond,
-                                Color.White.copy(alpha = if (dark) 0.20f else 0.62f),
+                                // 白色扫掠段旧档 0.62 像奶白塑料，现减半只留光泽
+                                Color.White.copy(alpha = if (dark) 0.14f else 0.30f),
                                 palette.vinylDark, palette.vinyl,
                             ),
                             center = center,
@@ -194,7 +276,7 @@ fun VinylDisc(
                     drawCircle(
                         color = palette.accent.copy(alpha = 0.20f),
                         radius = r * 0.545f, center = center,
-                        style = Stroke(width = 2.5f),
+                        style = Stroke(width = 1.dp.toPx()),
                     )
                     // 同心纹路
                     var rr = r * 0.52f
@@ -202,12 +284,12 @@ fun VinylDisc(
                         drawCircle(
                             color = Color.White.copy(alpha = 0.20f),
                             radius = rr, center = center,
-                            style = Stroke(width = 1.2f),
+                            style = Stroke(width = 0.5.dp.toPx()),
                         )
                         drawCircle(
                             color = palette.vinylDark.copy(alpha = 0.13f),
                             radius = rr + 2.5f, center = center,
-                            style = Stroke(width = 1f),
+                            style = Stroke(width = 0.4.dp.toPx()),
                         )
                         rr += r * 0.045f
                     }
@@ -227,25 +309,46 @@ fun VinylDisc(
                         style = Stroke(width = r * 0.16f, cap = StrokeCap.Round),
                     )
                 }
-                // 中心封面
-                if (coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        coverUrl, trackName,
-                        Modifier.size((discSize * 0.52f).dp).clip(CircleShape),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
-                    Box(
-                        Modifier.size((discSize * 0.52f).dp).clip(CircleShape)
-                            .background(palette.vinylDark),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            trackName.take(1).ifBlank { "♪" },
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = (discSize * 0.2f).sp, lineHeight = (discSize * 0.26f).sp,
-                            fontWeight = FontWeight.SemiBold,
+                // 中心封面（按显示尺寸分桶请求，不解码原图）。
+                // 外层 Box 承接飞入转场：实测 bounds 回报 AppRoot 作克隆落点，
+                // coverAlpha 在绘制层读（克隆飞行中隐藏、落点交叉淡化）。
+                val discCoverRequest = rememberSizedImageRequest(coverUrl, 720)
+                Box(
+                    Modifier.size((discSize * 0.52f).dp)
+                        .onGloballyPositioned { coords ->
+                            onCoverBounds?.invoke(
+                                androidx.compose.ui.geometry.Rect(
+                                    offset = coords.positionInRoot(),
+                                    size = androidx.compose.ui.geometry.Size(
+                                        coords.size.width.toFloat(),
+                                        coords.size.height.toFloat(),
+                                    ),
+                                )
+                            )
+                        }
+                        .graphicsLayer { alpha = coverAlpha?.value ?: 1f }
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (discCoverRequest != null) {
+                        AsyncImage(
+                            discCoverRequest, null,
+                            Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
                         )
+                    } else {
+                        Box(
+                            Modifier.fillMaxSize().background(palette.vinylDark),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                trackName.take(1).ifBlank { "♪" },
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = (discSize * 0.2f).sp,
+                                lineHeight = (discSize * 0.26f).sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
                 // 中心孔
@@ -290,27 +393,27 @@ fun VinylDisc(
                     pivot.y + (cos(rad) * armLen).toFloat(),
                 )
                 val bend = Offset(head.x + size.width * 0.045f, head.y - armLen * 0.16f)
-                // 杆身（两段折线，金属灰）
-                drawLine(Color(0xFFB9BEC4), pivot, bend, strokeWidth = 5f, cap = StrokeCap.Round)
-                drawLine(Color(0xFFB9BEC4), bend, head, strokeWidth = 5f, cap = StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = 0.65f), pivot, bend, strokeWidth = 1.6f, cap = StrokeCap.Round)
+                // 杆身（两段折线，金属灰）；尺寸全走 dp，高密屏不缩水
+                drawLine(Color(0xFFB9BEC4), pivot, bend, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color(0xFFB9BEC4), bend, head, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.65f), pivot, bend, strokeWidth = 0.7.dp.toPx(), cap = StrokeCap.Round)
                 // 配重（转轴上方圆柱）
                 drawRoundRect(
                     color = Color(0xFFF2F2F0),
-                    topLeft = Offset(pivot.x - 26f, pivot.y - size.height * 0.085f),
-                    size = androidx.compose.ui.geometry.Size(52f, size.height * 0.055f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                    topLeft = Offset(pivot.x - 10.dp.toPx(), pivot.y - size.height * 0.085f),
+                    size = androidx.compose.ui.geometry.Size(20.dp.toPx(), size.height * 0.055f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx()),
                 )
                 // 转轴座
-                drawCircle(Color(0xFFF6F6F4), radius = 30f, center = pivot)
-                drawCircle(Color(0xFFE3E5E2), radius = 30f, center = pivot, style = Stroke(2f))
-                drawCircle(Color.White, radius = 13f, center = pivot)
+                drawCircle(Color(0xFFF6F6F4), radius = 11.5.dp.toPx(), center = pivot)
+                drawCircle(Color(0xFFE3E5E2), radius = 11.5.dp.toPx(), center = pivot, style = Stroke(0.75.dp.toPx()))
+                drawCircle(Color.White, radius = 5.dp.toPx(), center = pivot)
                 // 唱头
                 drawRoundRect(
                     color = Color(0xFFF6F6F4),
-                    topLeft = Offset(head.x - 17f, head.y - 26f),
-                    size = androidx.compose.ui.geometry.Size(34f, 52f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f),
+                    topLeft = Offset(head.x - 6.5.dp.toPx(), head.y - 10.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(13.dp.toPx(), 20.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx(), 5.dp.toPx()),
                 )
             }
         }
@@ -319,7 +422,14 @@ fun VinylDisc(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
+fun PlayerPage(
+    vm: AppViewModel,
+    onClose: () -> Unit,
+    /** 封面飞入转场：中心封面透明度 + 实测 bounds 回报（AppRoot 驱动）。 */
+    discCoverAlpha: State<Float>? = null,
+    onDiscCoverBounds: ((androidx.compose.ui.geometry.Rect?) -> Unit)? = null,
+    discRotation: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>? = null,
+) {
     val c = LocalFlyme.current
     val state by vm.player.state.collectAsState()
     val settingsVer by vm.store.settingsVersion.collectAsState()
@@ -330,6 +440,7 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
     var showMore by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showPoster by remember { mutableStateOf(false) }
+    var showWallpaper by remember { mutableStateOf(false) }
     var actionTrack by remember { mutableStateOf<com.xthlove.flymemusic.data.Track?>(null) }
     val coverUrl = state.coverUrl.ifBlank { track?.coverUrl ?: "" }
     // 共享 AppRoot 的当前曲调色盘（单一来源）：进入瞬间即封面色，
@@ -338,20 +449,30 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
     val haptics = rememberFlymeHaptics()
     // settingsVer 变化时重读开关（设置页改完回来立即生效）
     val hapticOn = remember(settingsVer) { vm.store.hapticFeedback }
-    // 减少动态效果：设置开关关 或 系统动画缩放为 0 时整体停
+    // 动效强度三档（2 拉满/1 克制/0 关闭）：「动态效果」关或
+    // 系统动画缩放为 0 时强度归 0，旋转/呼吸/装饰循环整体停
     val animatorScale = rememberSystemAnimatorScale()
-    val motionEnabled = remember(settingsVer, animatorScale) {
-        vm.store.ambientMotion && animatorScale > 0f
-    }
+    val motionIntensity = rememberFlymeMotionIntensity()
+    val motionEnabled = motionIntensity > 0
+    // 11 切歌方向：队列下标推断，封面/标题从对应侧滑入
+    val trackSlide = rememberTrackSlide(
+        trackKey = track?.key,
+        currentIndex = state.currentIndex,
+        queueSize = state.queue.size,
+        intensity = motionIntensity,
+    )
+    // 环境光流动是装饰循环：只在拉满档跑，克制/关闭档静止
     val phase = rememberMotionPhase(
         isPlaying = state.isPlaying,
-        motionEnabled = motionEnabled,
+        motionEnabled = motionIntensity >= 2,
         speedScale = animatorScale,
     )
     // 封面节拍律动：开关 + 动态效果 + 系统动画缩放三重门控
     val beatEnabled = remember(settingsVer, motionEnabled) {
         motionEnabled && vm.store.beatPulse
     }
+    // 22 主播放钮切换脉冲（与按压缩放叠乘）
+    val playPulse = rememberPlayTogglePulse(state.isPlaying, motionIntensity)
     val beat = rememberBeatVisuals(isPlaying = state.isPlaying, enabled = beatEnabled)
 
     // 双页横滑：页 0 = 唱片（左，初始页），页 1 = 歌词（右）。
@@ -380,61 +501,61 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
         if (track == null) return
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                track.name, fontSize = 28.sp, lineHeight = 34.sp,
+                track.name,
+                // 标题区小步：歌名放大一档收紧字距，歌手/标签退后，层级靠字号差
+                style = FlymeType.headline.copy(
+                    fontSize = (FlymeType.headline.fontSize.value * 1.10f).sp,
+                    lineHeight = (FlymeType.headline.fontSize.value * 1.20f).sp,
+                    letterSpacing = (-0.5).sp,
+                ),
                 fontWeight = FontWeight.Bold, color = palette.deep,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             val fav = vm.store.isFavorite(track)
-            Box(
-                Modifier.size(44.dp).flymeClickable(
-                    if (fav) "取消收藏《${track.name}》" else "收藏《${track.name}》",
-                    haptic = false,
-                ) {
-                    vm.store.toggleFavorite(track)
-                    if (hapticOn) haptics.success()
-                },
-                contentAlignment = Alignment.Center,
+            // 26 点赞爱心：真实收藏状态驱动弹跳+小爱心飘起
+            if (!vm.store.guestMode) HeartBurstButton(
+                active = fav,
+                desc = if (fav) "取消收藏《${track.name}》" else "收藏《${track.name}》",
+                intensity = motionIntensity,
+                inactiveTint = palette.deepSoft,
             ) {
-                FineIcon(
-                    if (fav) FineGlyph.HeartFill else FineGlyph.Heart,
-                    if (fav) Color(0xFFE0657A) else palette.deepSoft,
-                    Modifier.size(27.dp),
-                )
+                vm.store.toggleFavorite(track)
+                if (hapticOn) haptics.success()
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val artistId = track.artistIds.firstOrNull()
+                ?.takeIf { it.isNotBlank() && it != "0" }
             Text(
-                track.artistText, fontSize = 17.sp, lineHeight = 22.sp,
+                track.artistText, style = FlymeType.cardTitle,
                 color = palette.deepSoft, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).flymeClickable(
-                    "查看歌手 ${track.artistText}", haptic = hapticOn,
-                ) {
-                    val aid = track.artistIds.firstOrNull()
-                    if (!aid.isNullOrBlank() && aid != "0") {
-                        onClose(); vm.navigate(Screen.ArtistDetail(aid, track.artistText))
-                    }
-                },
+                modifier = Modifier.weight(1f, fill = false).then(
+                    // 没有歌手 id 就只是文字，不装可点
+                    if (artistId != null) Modifier.flymeClickable(
+                        "查看歌手 ${track.artistText}", haptic = hapticOn,
+                    ) {
+                        onClose(); vm.navigate(Screen.ArtistDetail(artistId, track.artistText))
+                    } else Modifier,
+                ),
             )
             Spacer(Modifier.width(10.dp))
+            // 音质真显示：优先解码实测（codec/码率/采样率），
+            // 未就绪时明确标「请求」档，不拿请求 999 冒充 SQ 无损
+            // （音源回落 320k 时旧版仍显示 SQ，是假标）。
             MiniTag(
-                when (vm.store.qualityBr) {
-                    999 -> "SQ 无损"; 320 -> "HQ 320k"; 192 -> "192k"; else -> "128k"
+                state.actualQualityLabel.ifBlank {
+                    "请求" + when (vm.store.qualityBr) {
+                        999 -> "无损"; 320 -> "320k"; 192 -> "192k"; else -> "128k"
+                    }
                 }, palette, hapticOn, label = "切换音质",
             ) { cycleQuality(vm) }
             Spacer(Modifier.width(6.dp))
             MiniTag(track.sourceLabel, palette, hapticOn) {}
-            if (com.xthlove.flymemusic.data.ChannelHealth.lastHitLabel.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                MiniTag(
-                    com.xthlove.flymemusic.data.ChannelHealth.lastHitLabel,
-                    palette, hapticOn,
-                ) {}
-            }
             if (track.album.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
                 MiniTag(track.album, palette, hapticOn) {}
@@ -444,16 +565,23 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
 
     @Composable
     fun LyricPreview() {
-        val idx = state.lyrics.indexOfLast { it.timeMs <= state.positionMs }
-        val line = state.lyrics.getOrNull(idx)?.text
-            ?: if (state.lyrics.isEmpty()) "暂无歌词" else "···"
+        // 派生切片：位置节拍只在歌词行变化时才触发本组件重组
+        val line by remember(state.lyrics) {
+            derivedStateOf {
+                val idx = state.lyrics.indexOfLast {
+                    it.timeMs <= state.positionMs
+                }
+                state.lyrics.getOrNull(idx)?.text
+                    ?: if (state.lyrics.isEmpty()) "暂无歌词" else "···"
+            }
+        }
         // 换行轻推淡入，不硬切
         AnimatedContent(
             targetState = line,
             transitionSpec = {
-                (fadeIn(tween(380, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(380, easing = FastOutSlowInEasing)) { it / 3 })
-                    .togetherWith(fadeOut(tween(220)))
+                (fadeIn(FlymeMotion.tweenSlow(motionEnabled)) +
+                    slideInVertically(FlymeMotion.tweenSlow(motionEnabled)) { it / 3 })
+                    .togetherWith(fadeOut(FlymeMotion.tweenFast(motionEnabled)))
             },
             label = "lyricPreview",
             modifier = Modifier.fillMaxWidth()
@@ -461,7 +589,7 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
         ) { text ->
             Text(
                 text,
-                fontSize = 15.sp, lineHeight = 20.sp, color = palette.deepSoft,
+                style = FlymeType.body, color = palette.deepSoft,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -504,39 +632,80 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
         var dragging by remember { mutableStateOf<Float?>(null) }
         val duration = state.durationMs.coerceAtLeast(1)
         val progress = dragging ?: (state.positionMs.toFloat() / duration)
-        ProgressBar(
-            progress = progress.coerceIn(0f, 1f),
-            palette = palette,
-            phase = phase,
-            motionEnabled = motionEnabled && state.isPlaying,
-            onScrub = { dragging = it },
-            onScrubFinished = {
-                dragging?.let { vm.player.seekTo((it * duration).toLong()) }
-                dragging = null
-            },
-        )
+        Box(Modifier.fillMaxWidth()) {
+            ProgressBar(
+                progress = progress.coerceIn(0f, 1f),
+                palette = palette,
+                phase = phase,
+                // 已播渐变流动是装饰循环：克制档停、拉满档跑
+                motionEnabled = motionIntensity >= 2 && state.isPlaying,
+                onScrub = { dragging = it },
+                onScrubFinished = {
+                    // 松手 seek 口径不变，气泡纯展示不参与定位
+                    dragging?.let { vm.player.seekTo((it * duration).toLong()) }
+                    dragging = null
+                },
+            )
+            // 24 拖进度歌词气泡：目标时间 + 该时刻真实歌词行
+            // （与歌词页同一偏移口径），浮在进度条上方不占布局
+            AnimatedVisibility(
+                visible = dragging != null,
+                enter = fadeIn(FlymeMotion.tweenFast(motionEnabled)) +
+                    slideInVertically(FlymeMotion.tweenFast(motionEnabled)) { it / 2 },
+                exit = fadeOut(FlymeMotion.tweenMicro(motionEnabled)),
+                modifier = Modifier.align(Alignment.TopStart)
+                    .offset(y = (-62).dp).zIndex(1f),
+            ) {
+                val frac = (dragging ?: progress).coerceIn(0f, 1f)
+                val targetMs = (frac * duration).toLong()
+                val lyricOffset = remember(settingsVer) { vm.store.lyricOffsetMs }
+                val bubbleLine = remember(state.lyrics, targetMs, lyricOffset) {
+                    val idx = state.lyrics.indexOfLast {
+                        it.timeMs + lyricOffset <= targetMs
+                    }
+                    when {
+                        state.lyrics.isEmpty() -> null
+                        idx < 0 -> "前奏"
+                        else -> state.lyrics[idx].text.ifBlank { "···" }
+                    }
+                }
+                ScrubLyricBubble(
+                    fraction = frac,
+                    timeLabel = fmtClock(targetMs),
+                    lyricLine = bubbleLine,
+                    palette = palette,
+                )
+            }
+        }
         Row(Modifier.fillMaxWidth()) {
             Text(
                 fmtClock((dragging?.times(duration))?.toLong() ?: state.positionMs),
-                fontSize = 13.sp, lineHeight = 17.sp, color = palette.deepSoft,
+                style = FlymeType.caption, color = palette.deepSoft,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 fmtClock(state.durationMs),
-                fontSize = 13.sp, lineHeight = 17.sp, color = palette.deepSoft,
+                style = FlymeType.caption, color = palette.deepSoft,
                 textAlign = TextAlign.End, modifier = Modifier.weight(1f),
             )
         }
         if (state.sleepAfterCurrent) {
             Text(
                 "播完当前歌曲后停止",
-                fontSize = 13.sp, lineHeight = 17.sp, color = palette.deep,
+                style = FlymeType.caption, color = palette.deep,
                 modifier = Modifier.padding(top = 4.dp),
             )
         } else if (state.sleepRemainMin > 0) {
             Text(
                 "睡眠定时 ${state.sleepRemainMin} 分钟后暂停",
-                fontSize = 13.sp, lineHeight = 17.sp, color = palette.deep,
+                style = FlymeType.caption, color = palette.deep,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        if (state.loading && state.resolveStage.isNotBlank()) {
+            Text(
+                state.resolveStage,
+                style = FlymeType.caption, color = palette.deep,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -546,13 +715,13 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    state.error!!, fontSize = 13.sp, lineHeight = 18.sp, color = c.warn,
+                    friendlyErrorMessage(state.error), style = FlymeType.caption, color = c.warn,
                     modifier = Modifier.weight(1f),
                 )
                 val clipboard = LocalClipboardManager.current
                 Text(
-                    "复制诊断", fontSize = 13.sp, lineHeight = 18.sp, color = palette.deep,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    "复制诊断", style = FlymeType.caption, color = palette.deep,
+                    modifier = Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
                         .background(
                             if (c.dark) Color.White.copy(alpha = 0.14f)
                             else Color.White.copy(alpha = 0.55f)
@@ -606,7 +775,7 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
             FineGlassButton(
                 glyph = FineGlyph.Prev, desc = "上一首",
                 visualSize = 52, touchSize = 56, iconSize = 25,
-                tint = palette.deep, haptic = false, pressScale = 0.90f,
+                tint = palette.deep, haptic = false, pressScale = 0.95f,
             ) {
                 if (hapticOn) haptics.select()
                 vm.player.previous()
@@ -614,52 +783,52 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
             // 主播放钮：72dp 透明玻璃 + 取色柔和晕染，细线圆角播放形
             Box(
                 Modifier.size(72.dp)
+                    .graphicsLayer {
+                        scaleX = playPulse.value
+                        scaleY = playPulse.value
+                    }
                     .flymeClickable(
-                        if (state.loading) "正在加载"
+                        if (state.loading) state.resolveStage.ifBlank { "正在加载" }
                         else if (state.isPlaying) "暂停《${track.name}》"
                         else "播放《${track.name}》",
-                        haptic = hapticOn, pressScale = 0.94f,
+                        haptic = hapticOn, pressScale = 0.96f,
                     ) { vm.player.togglePlay() }
+                    // 去塑料：近纯色取色面 + 发丝边 + 轻接触影，不再强渐变反光
                     .shadow(
-                        16.dp, CircleShape,
-                        ambientColor = palette.button.copy(alpha = 0.28f),
-                        spotColor = palette.button.copy(alpha = 0.28f),
+                        6.dp, CircleShape,
+                        ambientColor = palette.button.copy(alpha = 0.18f),
+                        spotColor = palette.button.copy(alpha = 0.18f),
                     )
-                    .shadow(3.dp, CircleShape, ambientColor = Color(0x14111114), spotColor = Color(0x14111114))
                     .clip(CircleShape)
                     .background(
                         Brush.verticalGradient(
                             if (c.dark) listOf(
                                 palette.button.copy(alpha = 0.42f),
-                                palette.button.copy(alpha = 0.26f),
+                                palette.button.copy(alpha = 0.36f),
                             ) else listOf(
-                                Color.White.copy(alpha = 0.72f),
-                                palette.button.copy(alpha = 0.20f),
+                                Color.White.copy(alpha = 0.62f),
+                                palette.button.copy(alpha = 0.26f),
                             )
                         )
                     )
                     .border(
-                        0.75.dp,
-                        Color.White.copy(alpha = if (c.dark) 0.22f else 0.70f),
+                        0.5.dp,
+                        Color.White.copy(alpha = if (c.dark) 0.16f else 0.50f),
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.loading) {
-                    CircularProgressIndicator(
-                        Modifier.size(28.dp), color = palette.deep, strokeWidth = 2.5.dp,
-                    )
-                } else {
-                    FineIcon(
-                        if (state.isPlaying) FineGlyph.Pause else FineGlyph.Play,
-                        palette.deep, Modifier.size(31.dp),
-                    )
-                }
+                // 22 播放/暂停/加载三态形变，不硬切图标
+                PlayPauseMorphIcon(
+                    isPlaying = state.isPlaying, loading = state.loading,
+                    tint = palette.deep, iconSizeDp = 34,
+                    intensity = motionIntensity,
+                )
             }
             FineGlassButton(
                 glyph = FineGlyph.Next, desc = "下一首",
                 visualSize = 52, touchSize = 56, iconSize = 25,
-                tint = palette.deep, haptic = false, pressScale = 0.90f,
+                tint = palette.deep, haptic = false, pressScale = 0.95f,
             ) {
                 if (hapticOn) haptics.select()
                 vm.player.next()
@@ -687,16 +856,24 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                 TopBar(current = 0)
                 if (track == null) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("还没有播放的歌曲", fontSize = 16.sp, lineHeight = 22.sp, color = palette.deepSoft)
+                        Text("还没有播放的歌曲", style = FlymeType.bodyLarge, color = palette.deepSoft)
                     }
                 } else {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         VinylDisc(
                             coverUrl = coverUrl, trackName = track.name, palette = palette,
                             isPlaying = state.isPlaying, dark = c.dark,
-                            phase = phase, motionEnabled = motionEnabled,
+                            phase = if (motionIntensity >= 2) phase else null,
+                            motionEnabled = motionEnabled,
                             animatorScale = animatorScale, beat = beat,
-                            modifier = Modifier.weight(1.05f).fillMaxHeight(),
+                            coverAlpha = discCoverAlpha,
+                            onCoverBounds = onDiscCoverBounds,
+                            sharedRotation = discRotation,
+                            motionIntensity = motionIntensity,
+                            // 11 切歌方向滑入 + 19 按压倾斜（不吃手势）
+                            modifier = Modifier.weight(1.05f).fillMaxHeight()
+                                .trackSlideIn(trackSlide, motionIntensity, 120f)
+                                .coverTilt(motionIntensity),
                         )
                         Spacer(Modifier.width(28.dp))
                         Column(
@@ -705,7 +882,12 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                                 .padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            TitleBlock()
+                            // 11 标题随切歌方向滑入（幅度小于封面）
+                            Box(
+                                Modifier.trackSlideIn(
+                                    trackSlide, motionIntensity, 72f,
+                                ),
+                            ) { Column { TitleBlock() } }
                             Spacer(Modifier.height(12.dp))
                             LyricPreview()
                             Spacer(Modifier.height(16.dp))
@@ -729,19 +911,30 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                 TopBar(current = 0)
                 if (track == null) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("还没有播放的歌曲", fontSize = 16.sp, lineHeight = 22.sp, color = palette.deepSoft)
+                        Text("还没有播放的歌曲", style = FlymeType.bodyLarge, color = palette.deepSoft)
                     }
                 } else {
                     Spacer(Modifier.height(14.dp))
                     VinylDisc(
                         coverUrl = coverUrl, trackName = track.name, palette = palette,
                         isPlaying = state.isPlaying, dark = c.dark,
-                        phase = phase, motionEnabled = motionEnabled,
+                        phase = if (motionIntensity >= 2) phase else null,
+                            motionEnabled = motionEnabled,
                         animatorScale = animatorScale, beat = beat,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        coverAlpha = discCoverAlpha,
+                        onCoverBounds = onDiscCoverBounds,
+                        sharedRotation = discRotation,
+                        motionIntensity = motionIntensity,
+                        // 11 切歌方向滑入 + 19 按压倾斜（不吃手势）
+                        modifier = Modifier.fillMaxWidth().weight(1f)
+                            .trackSlideIn(trackSlide, motionIntensity, 120f)
+                            .coverTilt(motionIntensity),
                     )
                     Spacer(Modifier.height(26.dp))
-                    TitleBlock()
+                    // 11 标题随切歌方向滑入（幅度小于封面）
+                    Box(
+                        Modifier.trackSlideIn(trackSlide, motionIntensity, 36f),
+                    ) { Column { TitleBlock() } }
                     Spacer(Modifier.height(14.dp))
                     LyricPreview()
                     Spacer(Modifier.height(18.dp))
@@ -757,7 +950,7 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
 
     BoxWithConstraints(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)) {
         val landscape = maxWidth > maxHeight
-        CoverGradientBackground(palette, phase = if (motionEnabled) phase else null)
+        CoverGradientBackground(palette, phase = if (motionIntensity >= 2) phase else null)
         if (track == null) {
             DiscContent(landscape)
         } else {
@@ -771,11 +964,15 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                 } else {
                     LyricsView(
                         vm, palette, onClose = onClose,
+                        // 歌词页不可见（在唱片页）时不做 30fps 位置轮询：
+                        // HorizontalPager beyondViewport 会预组合歌词页，
+                        // 旧版在唱片页也一直 33ms 轮询白耗电。
+                        visible = pagerState.currentPage == 1,
                         landscape = landscape,
                         hapticOn = hapticOn,
                         onSelectPage = { goPage(it) },
                         beat = if (beatEnabled) beat else null,
-                        phase = if (motionEnabled) phase else null,
+                        phase = if (motionIntensity >= 2) phase else null,
                     ) { goPage(0) }
                 }
             }
@@ -783,18 +980,44 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
     }
 
     if (showMore && track != null) {
+        // 更多菜单重做（真机反馈 UI 割裂）：统一为「曲目头 + 分组行」，
+        // 玩法入口与歌曲操作同材质同字阶，不再顶部胶囊与列表行两套语言
         ModalBottomSheet(
             onDismissRequest = { showMore = false },
             containerColor = c.surface,
         ) {
-            Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 32.dp)) {
-                EntryRow(Icons.Outlined.MoreHoriz, "歌曲操作", "收藏 / 加入歌单 / 专辑 / 歌手") {
-                    showMore = false; actionTrack = track
+            // 可滚动 + 高度上限为屏高 85%：小屏/横屏/大字体下
+            // 菜单不再溢出屏幕、底部动作够得着
+            val sheetMaxH = (androidx.compose.ui.platform.LocalConfiguration
+                .current.screenHeightDp * 0.85f).dp
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = sheetMaxH)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp).padding(bottom = 32.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CoverImage(coverUrl, track.name, 48, FlymeTokens.radiusCover.value.toInt())
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            track.name, style = FlymeType.cardTitle,
+                            fontWeight = FontWeight.SemiBold, color = c.ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            track.artistText, style = FlymeType.caption,
+                            color = c.ink2, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                EntryRow(
-                    Icons.Outlined.Image, "生成歌词海报",
-                    "选一句歌词做成图片，保存或分享",
-                ) { showMore = false; showPoster = true }
+                Text(
+                    "播放", style = FlymeType.micro, color = c.ink3,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 2.dp),
+                )
                 EntryRow(
                     when (state.playMode) {
                         PlayMode.SEQUENCE -> Icons.Outlined.TrendingFlat
@@ -816,12 +1039,83 @@ fun PlayerPage(vm: AppViewModel, onClose: () -> Unit) {
                         else -> "未开启"
                     },
                 ) { showMore = false; showSleep = true }
+                Text(
+                    "歌曲", style = FlymeType.micro, color = c.ink3,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 2.dp),
+                )
+                // 高频动作直接内联，少一层：收藏/专辑/歌手/下载
+                // 不再先点「歌曲操作」进第二层弹层
+                if (!vm.store.guestMode) {
+                    val favNow = vm.store.isFavorite(track)
+                    EntryRow(
+                        if (favNow) Icons.Outlined.Favorite
+                        else Icons.Outlined.FavoriteBorder,
+                        if (favNow) "取消收藏" else "收藏",
+                        track.artistText,
+                    ) {
+                        vm.store.toggleFavorite(track)
+                        showMore = false
+                    }
+                }
+                if (track.source == "netease" &&
+                    track.albumId.isNotBlank() && track.albumId != "0"
+                ) {
+                    EntryRow(Icons.Outlined.Album, "查看专辑", track.album) {
+                        showMore = false; onClose()
+                        vm.navigate(Screen.AlbumDetail(track.albumId))
+                    }
+                }
+                val moreArtistId = track.artistIds.firstOrNull()
+                if (track.source == "netease" &&
+                    !moreArtistId.isNullOrBlank() && moreArtistId != "0"
+                ) {
+                    EntryRow(Icons.Outlined.Person, "查看歌手", track.artistText) {
+                        showMore = false; onClose()
+                        vm.navigate(Screen.ArtistDetail(moreArtistId, track.artistText))
+                    }
+                }
+                if (track.source != "local") {
+                    val sheetContext = LocalContext.current
+                    EntryRow(Icons.Outlined.Download, "下载到本地", "离线播放") {
+                        com.xthlove.flymemusic.data.DownloadManager
+                            .ensureInit(sheetContext, vm.gd)
+                        vm.toast(enqueueDownloads(vm, sheetContext, listOf(track)))
+                        showMore = false
+                    }
+                }
+                EntryRow(
+                    Icons.Outlined.MoreHoriz, "加入歌单 / 更多操作",
+                    "加入歌单 / 队列 / 评论 / MV / 分享",
+                ) {
+                    showMore = false; actionTrack = track
+                }
+                EntryRow(
+                    Icons.Outlined.Image, "生成歌词海报",
+                    "选一句歌词做成图片，保存或分享",
+                ) { showMore = false; showPoster = true }
+                Text(
+                    "玩法", style = FlymeType.micro, color = c.ink3,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 2.dp),
+                )
+                EntryRow(Icons.Outlined.MonitorHeart, "歌词心电图", "歌词情绪曲线") {
+                    showMore = false; onClose(); vm.navigate(CreativeLyricEcg)
+                }
+                EntryRow(Icons.Outlined.MenuBook, "歌词手账", "把歌词做成手账页") {
+                    showMore = false; onClose(); vm.navigate(CreativeLyricJournal)
+                }
+                EntryRow(Icons.Outlined.Wallpaper, "歌词壁纸", "当前歌词生成壁纸") {
+                    showMore = false; showWallpaper = true
+                }
+                EntryRow(Icons.Outlined.Groups, "一起听", "和朋友同步听这首") {
+                    showMore = false; onClose(); vm.navigate(SceneTogether())
+                }
             }
         }
     }
     if (showPoster && track != null) {
         LyricPosterSheet(vm, track, coverUrl, palette) { showPoster = false }
     }
+    if (showWallpaper) LyricWallpaperSheet(vm) { showWallpaper = false }
     if (showSleep) SleepSheet(vm) { showSleep = false }
     if (showEq) EqSheet(vm) { showEq = false }
     if (showQueue) QueueSheet(vm) { showQueue = false }
@@ -838,7 +1132,7 @@ fun SleepSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 32.dp)) {
             Text(
-                "定时关闭", fontSize = 20.sp, lineHeight = 26.sp,
+                "定时关闭", style = FlymeType.sheetTitle,
                 fontWeight = FontWeight.Bold, color = c.ink,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
@@ -912,16 +1206,20 @@ private fun MiniTag(
     text: String, palette: CoverPalette, hapticOn: Boolean = true,
     label: String? = null, onClick: () -> Unit,
 ) {
+    // 有 label = 真按钮（音质切换，胶囊底）；无 label = 纯信息文字，不装按钮
     Text(
-        text, fontSize = 12.sp, lineHeight = 16.sp, color = palette.deep,
+        text, style = FlymeType.micro,
+        color = if (label != null) palette.deep else palette.deepSoft,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.clip(RoundedCornerShape(7.dp))
-            .background(palette.accentSoft.copy(alpha = 0.45f))
+        modifier = Modifier
             .then(
-                if (label != null) Modifier.flymeClickable(label, haptic = hapticOn) { onClick() }
+                if (label != null) Modifier
+                    .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                    .background(palette.accentSoft.copy(alpha = 0.45f))
+                    .flymeClickable(label, haptic = hapticOn) { onClick() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
                 else Modifier.semantics { contentDescription = text }
             )
-            .padding(horizontal = 8.dp, vertical = 3.dp)
             .widthIn(max = 110.dp),
     )
 }
@@ -941,13 +1239,13 @@ private fun PlayerIconAction(
     label: String? = null,
     onClick: () -> Unit,
 ) {
-    // 功能行与控制行同语言：42dp 透明玻璃圆钮 + 细线图标，
-    // active 为取色晕染 + 深色图标（不再墨色实块）
+    // 按钮主次：功能行 38dp 次级（触摸仍 48），控制行模式/队列 42、
+    // 切歌 52、主播放 72，一眼分层
     val glyph = fineGlyphOf(icon)
     if (glyph != null) {
         FineGlassButton(
             glyph = glyph, desc = label ?: desc,
-            visualSize = 42, touchSize = 48, iconSize = 21,
+            visualSize = 38, touchSize = 48, iconSize = 19,
             active = active,
             tint = palette.deepSoft,
             activeTint = palette.deep,
@@ -963,7 +1261,7 @@ private fun PlayerIconAction(
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(42.dp).clip(CircleShape)
+                Modifier.size(38.dp).clip(CircleShape)
                     .background(
                         if (active) palette.button.copy(alpha = 0.24f)
                         else Color.White.copy(alpha = if (c.dark) 0.10f else 0.45f)
@@ -975,7 +1273,7 @@ private fun PlayerIconAction(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = if (active) palette.deep else palette.deepSoft, modifier = Modifier.size(21.dp))
+                Icon(icon, null, tint = if (active) palette.deep else palette.deepSoft, modifier = Modifier.size(19.dp))
             }
         }
     }
@@ -985,8 +1283,10 @@ private fun cycleQuality(vm: AppViewModel) {
     val options = listOf(128, 192, 320, 999)
     val cur = vm.store.qualityBr
     val next = options.firstOrNull { it > cur } ?: options.first()
+    // 不在此假报「已重解析」：解析还没跑完、可能回落本地或失败。
+    // PlayerController 在解析完成后经 notice 发如实结果 toast
+    // （在线重解析/本地文件/回落本地/保持暂停/失败）。
     vm.player.setQuality(next)
-    vm.toast("音质切换为 ${if (next == 999) "无损优先" else "${next}kbps"}，当前曲已重解析")
 }
 private fun cycleSpeed(vm: AppViewModel) {
     val options = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
@@ -1000,20 +1300,22 @@ fun PlayerChip(
     text: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = LocalFlyme.current
+    val tint = LocalGlobalTint.current
     Box(
-        modifier.clip(RoundedCornerShape(999.dp))
-            .background(if (active) c.ink else c.surface)
-            .flymeClickable(text, role = Role.Tab, selected = active) { onClick() }
-            .padding(horizontal = 6.dp, vertical = 10.dp),
+        modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(if (active) c.selectedBrush(tint) else SolidColor(c.surface))
+            .flymeClickable(text, role = Role.Tab, selected = active, enabled = enabled) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, softWrap = false,
+            text, style = FlymeType.caption, maxLines = 1, softWrap = false,
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            color = if (active) (if (c.dark) Color(0xFF111114) else Color.White) else c.ink2,
+            color = if (active) c.onInk else c.ink2,
         )
     }
 }
@@ -1058,6 +1360,7 @@ fun LyricsView(
     vm: AppViewModel,
     palette: CoverPalette,
     onClose: () -> Unit,
+    visible: Boolean = true,
     landscape: Boolean = false,
     hapticOn: Boolean = true,
     onSelectPage: (Int) -> Unit = {},
@@ -1068,24 +1371,52 @@ fun LyricsView(
     val state by vm.player.state.collectAsState()
     val track = state.current
     val listState = rememberLazyListState()
-    // 字号沿用已保存设置（底部字号按钮已按用户要求删除）
-    val scale = vm.store.lyricScale
+    // 字号沿用已保存设置（底部字号按钮已按用户要求删除）；
+    // 订阅设置版本，值变化时即时生效（暂停状态下也一样）
+    val settingsVer by vm.store.settingsVersion.collectAsState()
+    val scale = remember(settingsVer) { vm.store.lyricScale }
+    val motionIntensity = rememberFlymeMotionIntensity()
+    // 13 歌词景深复用既有 lyricBlur 开关（设置页「歌词渐隐」）
+    val lyricBlurOn = remember(settingsVer) { vm.store.lyricBlur }
     var showTrans by remember { mutableStateOf(vm.store.lyricTrans) }
     var showRoma by remember { mutableStateOf(vm.store.lyricRomaji) }
-    val offsetMs = vm.store.lyricOffsetMs
-    val idx = state.lyrics.indexOfLast { it.timeMs + offsetMs <= state.positionMs }
+    val offsetMs = remember(settingsVer) { vm.store.lyricOffsetMs }
+    // 当前行派生切片：位置节拍未跨行时不触发整页重组
+    val idx by remember(state.lyrics, offsetMs) {
+        derivedStateOf {
+            state.lyrics.indexOfLast { it.timeMs + offsetMs <= state.positionMs }
+        }
+    }
     val hasTrans = remember(state.lyrics) { state.lyrics.any { it.translation.isNotBlank() } }
     val hasRoma = remember(state.lyrics) { state.lyrics.any { it.romaji.isNotBlank() } }
     val haptics = rememberFlymeHaptics()
 
-    // 逐字高亮精细位置：播放中 50ms 轮询真实位置（state 节拍 500ms 太粗）；
-    // 只在当前行 item 内读取 state，重组范围锁在那一行。
+    // 逐字高亮精细位置：播放中约 30fps 轮询真实位置（state 节拍
+    // 500ms 太粗）；只在当前行 item 内读取，重组锁在那一行。
+    // 门控：歌词页不可见（唱片页预组合）/App 退后台/暂停时
+    // 一律不轮询——旧版不可见也 33ms 空转。回到可见立即对齐一次。
     val finePos = remember { mutableLongStateOf(state.positionMs) }
-    LaunchedEffect(state.isPlaying, state.current?.key) {
-        if (!state.isPlaying) {
-            finePos.longValue = vm.player.currentPositionMs()
-            return@LaunchedEffect
+    val context = LocalContext.current
+    var resumed by remember { mutableStateOf(true) }
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose { }
+        } else {
+            resumed = activity.lifecycle.currentState
+                .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                resumed = event == androidx.lifecycle.Lifecycle.Event.ON_RESUME ||
+                    (resumed && event != androidx.lifecycle.Lifecycle.Event.ON_PAUSE)
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
         }
+    }
+    val polling = visible && resumed && state.isPlaying
+    LaunchedEffect(polling, state.current?.key) {
+        finePos.longValue = vm.player.currentPositionMs()
+        if (!polling) return@LaunchedEffect
         while (true) {
             finePos.longValue = vm.player.currentPositionMs()
             delay(33)
@@ -1142,33 +1473,32 @@ fun LyricsView(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    track?.name ?: "", fontSize = 28.sp, lineHeight = 34.sp,
+                    track?.name ?: "",
+                    style = FlymeType.headline.copy(
+                        fontSize = (FlymeType.headline.fontSize.value * 1.10f).sp,
+                        lineHeight = (FlymeType.headline.fontSize.value * 1.20f).sp,
+                        letterSpacing = (-0.5).sp,
+                    ),
                     fontWeight = FontWeight.Bold, color = palette.deep,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    track?.artistText ?: "", fontSize = 16.sp, lineHeight = 21.sp,
+                    track?.artistText ?: "", style = FlymeType.bodyLarge,
                     color = palette.deepSoft, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (track != null) {
                 val fav = vm.store.isFavorite(track)
-                Box(
-                    Modifier.size(44.dp).flymeClickable(
-                        if (fav) "取消收藏《${track.name}》" else "收藏《${track.name}》",
-                        haptic = false,
-                    ) {
-                        vm.store.toggleFavorite(track)
-                        if (hapticOn) haptics.success()
-                    },
-                    contentAlignment = Alignment.Center,
+                // 26 点赞爱心：真实收藏状态驱动弹跳+小爱心飘起
+                if (!vm.store.guestMode) HeartBurstButton(
+                    active = fav,
+                    desc = if (fav) "取消收藏《${track.name}》" else "收藏《${track.name}》",
+                    intensity = motionIntensity,
+                    inactiveTint = palette.deepSoft,
                 ) {
-                    FineIcon(
-                        if (fav) FineGlyph.HeartFill else FineGlyph.Heart,
-                        if (fav) Color(0xFFE0657A) else palette.deepSoft,
-                        Modifier.size(27.dp),
-                    )
+                    vm.store.toggleFavorite(track)
+                    if (hapticOn) haptics.success()
                 }
             }
         }
@@ -1178,7 +1508,7 @@ fun LyricsView(
     fun LyricList(modifier: Modifier) {
         if (state.lyrics.isEmpty()) {
             Box(modifier, contentAlignment = Alignment.Center) {
-                Text("暂无歌词", fontSize = 17.sp, lineHeight = 22.sp, color = palette.deepSoft)
+                Text("暂无歌词", style = FlymeType.cardTitle, color = palette.deepSoft)
             }
         } else {
             LazyColumn(
@@ -1192,37 +1522,55 @@ fun LyricsView(
                     contentType = { _, _ -> "lyric" },
                 ) { i, line ->
                     val active = i == idx
-                    // 距离衰减：当前行大而实，邻行逐级小而淡；
-                    // 缩放/透明度走 graphicsLayer 动画，只作用可见行、不触发布局
+                    // 13 歌词景深：远句缩放+透明+模糊逐级退后，
+                    // 当前句实而清晰突出；缩放/透明走 graphicsLayer、
+                    // 模糊走 RenderEffect（API<31 自动无模糊、只剩
+                    // 缩放透明），只作用可见行、不触发布局。
+                    // lyricBlur 关 = 无模糊且透明度有下限（旧口径）；
+                    // 强度 1 景深对比减半，0 静态 snap 到同一终态。
                     val dist = kotlin.math.abs(i - idx)
-                    val blurOn = vm.store.lyricBlur
-                    val targetScale = when (dist) {
-                        0 -> 1f; 1 -> 0.93f; 2 -> 0.89f; else -> 0.86f
-                    }
-                    val targetAlpha = when (dist) {
-                        0 -> 1f; 1 -> 0.60f; 2 -> 0.44f; else -> 0.32f
-                    }.let { if (blurOn) it else max(it, 0.55f) }
+                    val (depthScale, depthAlpha, depthBlur) = lyricDepth(dist)
+                    val depthFactor = if (motionIntensity == 1) 0.55f else 1f
+                    val targetScale = 1f - (1f - depthScale) * depthFactor
+                    val targetAlpha = (1f - (1f - depthAlpha) * depthFactor)
+                        .let { if (lyricBlurOn) it else max(it, 0.55f) }
+                    val targetBlur = if (lyricBlurOn) depthBlur * depthFactor else 0f
+                    val depthSpec = FlymeMotion.tweenSlow<Float>(motionIntensity > 0)
                     val rowScale by animateFloatAsState(
-                        targetScale, tween(480, easing = FastOutSlowInEasing),
-                        label = "lyricRowScale",
+                        targetScale, depthSpec, label = "lyricRowScale",
                     )
                     val rowAlpha by animateFloatAsState(
-                        targetAlpha, tween(480, easing = FastOutSlowInEasing),
-                        label = "lyricRowAlpha",
+                        targetAlpha, depthSpec, label = "lyricRowAlpha",
+                    )
+                    val rowBlur by animateFloatAsState(
+                        targetBlur, depthSpec, label = "lyricRowBlur",
                     )
                     Column(
                         Modifier.fillMaxWidth()
                             .graphicsLayer {
                                 scaleX = rowScale; scaleY = rowScale
                                 alpha = rowAlpha
+                                // 远句轻微右退，景深纵深感
+                                translationX = (min(dist, 3) * 5f * depthFactor).dp.toPx()
                                 transformOrigin = TransformOrigin(0f, 0.5f)
                             }
+                            .then(
+                                if (rowBlur > 0.05f) {
+Modifier.blur(rowBlur.dp)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .flymeClickable(
                                 "跳到这一句：${line.text}", haptic = hapticOn,
                                 pressScale = 0.99f,
                             ) {
                                 holdUntilMs = 0L // seek 后立即恢复自动跟随
-                                vm.player.seekTo(line.timeMs)
+                                // 与高亮判定同一口径带上歌词偏移，
+                                // 否则偏移非零时点哪句跳不到哪句
+                                vm.player.seekTo(
+                                    (line.timeMs + offsetMs).coerceAtLeast(0),
+                                )
                             }
                             .semantics {
                                 if (active) stateDescription = "正在唱这一句"
@@ -1257,14 +1605,14 @@ fun LyricsView(
                         if (showRoma && line.romaji.isNotBlank()) {
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                line.romaji, fontSize = 14.sp, lineHeight = 19.sp,
+                                line.romaji, style = FlymeType.label,
                                 color = palette.deepSoft.copy(alpha = 0.75f),
                             )
                         }
                         if (showTrans && line.translation.isNotBlank()) {
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                line.translation, fontSize = 15.sp, lineHeight = 20.sp,
+                                line.translation, style = FlymeType.body,
                                 color = palette.deepSoft.copy(alpha = 0.8f),
                             )
                         }
@@ -1305,7 +1653,7 @@ fun LyricsView(
             Box(
                 Modifier.size(64.dp)
                     .flymeClickable(
-                        if (state.loading) "正在加载"
+                        if (state.loading) state.resolveStage.ifBlank { "正在加载" }
                         else if (state.isPlaying) "暂停" else "播放",
                         haptic = hapticOn, pressScale = 0.94f,
                     ) { vm.player.togglePlay() }
@@ -1332,16 +1680,12 @@ fun LyricsView(
                     .border(0.75.dp, Color.White.copy(alpha = 0.45f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.loading) {
-                    CircularProgressIndicator(
-                        Modifier.size(26.dp), color = palette.deep, strokeWidth = 2.5.dp,
-                    )
-                } else {
-                    FineIcon(
-                        if (state.isPlaying) FineGlyph.Pause else FineGlyph.Play,
-                        palette.deep, Modifier.size(28.dp),
-                    )
-                }
+                // 22 播放/暂停/加载三态形变
+                PlayPauseMorphIcon(
+                    isPlaying = state.isPlaying, loading = state.loading,
+                    tint = palette.deep, iconSizeDp = 28,
+                    intensity = motionIntensity,
+                )
             }
         }
     }
@@ -1387,14 +1731,36 @@ fun LyricsView(
             BottomBar()
         }
     }
-    // 歌词弹幕覆盖带（第三批A）：只占歌词区上部，整层不吃触摸，
-    // 不遮挡底部播放控制；开关关时组合为空。
+    // 歌词弹幕覆盖带：只占歌词区上部（当前行在视口约 36% 处，
+    // 覆盖带底边在其上方），整层不吃触摸，不遮挡底部播放控制；
+    // 横屏时只压右栏歌词区上方，不盖左栏歌名。开关关时不绘制。
+    // 竖屏顶距必须带状态栏 inset 再加顶栏 44 + 间距 18 + 歌名/
+    // 歌手约 64 + 间距 20：旧值固定 146dp 没算状态栏，第一轨
+    // 胶囊正压在歌手名上（真机截图）。带高 124dp = 两轨，
+    // 高密度第三轨在竖屏自动收起，保持清爽不侵入当前行。
+    // 大字体下歌名/歌手行高随 fontScale 长高，覆盖带顶距与带高
+    // 同步缩放（封顶 1.5 倍防侵入当前行核心区），第一轨不再
+    // 压在歌手名上；不可见（唱片页/退后台）停运行
+    val danmakuFontScale = LocalDensity.current.fontScale
+        .coerceIn(1f, 1.5f)
     LyricDanmakuOverlay(
         vm, palette,
-        Modifier.align(Alignment.TopStart)
-            .fillMaxWidth()
-            .padding(top = 150.dp)
-            .height(124.dp),
+        if (landscape) {
+            Modifier.align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(
+                    start = 282.dp, end = 28.dp,
+                    top = (56f * danmakuFontScale).dp,
+                )
+                .height((112f * danmakuFontScale).dp)
+        } else {
+            Modifier.align(Alignment.TopStart)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = (160f * danmakuFontScale).dp)
+                .height((124f * danmakuFontScale).dp)
+        },
+        active = visible && resumed,
     )
     }
 }
@@ -1431,17 +1797,13 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("均衡器", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = c.ink)
-                    Text("系统五段均衡，实时生效", fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2)
+                    Text("均衡器", style = FlymeType.sheetTitle, fontWeight = FontWeight.Bold, color = c.ink)
+                    Text("系统五段均衡，实时生效", style = FlymeType.caption, color = c.ink2)
                 }
-                Switch(
+                FlymeSwitch(
                     checked = enabled,
                     onCheckedChange = { enabled = it; vm.player.setEqEnabled(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = c.ink,
-                        checkedThumbColor = if (c.dark) Color(0xFF111114) else Color.White,
-                    ),
-                    modifier = Modifier.semantics { contentDescription = "均衡器开关" },
+                    desc = "均衡器开关",
                 )
             }
             Spacer(Modifier.height(14.dp))
@@ -1453,19 +1815,44 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 for (p in EQ_PRESETS) {
                     PlayerChip(p.label, active = preset == p.id) {
                         vm.player.applyEqPreset(p)
-                        preset = p.id; enabled = true
+                        preset = p.id; enabled = p.id != "flat"
                         refreshBands()
                     }
                 }
                 if (preset == "custom") {
-                    PlayerChip("自定义", active = true) {}
+                    PlayerChip("自定义", active = true, enabled = false) {}
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            // 28 均衡器频谱山丘：真实频段值平滑形变；山丘可直接拖
+            // （横选频段/纵定增益），与下方滑杆同一状态同一落盘口径
+            val motionIntensity = rememberFlymeMotionIntensity()
+            val hillRange = (eq?.bandLevelRange?.getOrNull(1)?.toFloat()
+                ?.takeIf { it > 0f } ?: 600f).coerceAtMost(600f)
+            EqHill(
+                levelsMb = bandLevels,
+                rangeMb = hillRange,
+                lineColor = c.emerald,
+                gridColor = c.ink3,
+                intensity = motionIntensity,
+                modifier = Modifier.fillMaxWidth().height(104.dp),
+                contentDescription = "均衡器频段曲线，可拖动调整各频段增益",
+                onDragBand = if (eq == null) null else { band, level ->
+                    bandLevels = bandLevels.toMutableList()
+                        .also { if (band in it.indices) it[band] = level }
+                },
+                onDragFinished = if (eq == null) null else { band ->
+                    bandLevels.getOrNull(band)?.let { level ->
+                        vm.player.setEqBand(band, level.toInt())
+                        preset = "custom"
+                    }
+                },
+            )
             Spacer(Modifier.height(10.dp))
             if (eq == null) {
                 Text(
                     "当前设备不支持系统均衡器，或播放服务尚未启动。预设已保存，先播放一首歌再打开即可生效。",
-                    fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2,
+                    style = FlymeType.label, color = c.ink2,
                 )
             } else {
                 val range = eq.bandLevelRange
@@ -1476,7 +1863,7 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             freqLabel,
-                            fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                            style = FlymeType.caption, color = c.ink2,
                             modifier = Modifier.width(56.dp),
                         )
                         Slider(
@@ -1489,16 +1876,17 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                                 vm.player.setEqBand(band, level.toInt())
                                 preset = "custom"
                             },
-                            valueRange = range[0].toFloat()..range[1].toFloat(),
+                            valueRange = maxOf(range[0].toFloat(), -600f)..
+                                minOf(range[1].toFloat(), 600f),
                             colors = SliderDefaults.colors(
                                 thumbColor = c.ink, activeTrackColor = c.ink,
                                 inactiveTrackColor = c.hairline,
                             ),
                             modifier = Modifier.weight(1f)
-                                .semantics { contentDescription = "$freqLabel 频段增益" },
+                                .a11ySlider("$freqLabel 频段增益", "${level.toInt() / 100} 分贝"),
                         )
                         Text(
-                            "${level.toInt() / 100}dB", fontSize = 13.sp, lineHeight = 17.sp,
+                            "${level.toInt() / 100}dB", style = FlymeType.caption,
                             color = c.ink2,
                             modifier = Modifier.width(48.dp), textAlign = TextAlign.End,
                         )
@@ -1510,25 +1898,21 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "响度均衡", fontSize = 16.sp, lineHeight = 20.sp,
+                        "响度均衡", style = FlymeType.bodyLarge,
                         fontWeight = FontWeight.SemiBold, color = c.ink,
                     )
                     Text(
                         "实测每首歌的响度后自动增益拉平，忽大忽小更少；" +
                             "测过的歌下次开播即生效，新歌约 6 秒后拉平",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = c.ink2,
+                        style = FlymeType.caption, color = c.ink2,
                     )
                 }
-                Switch(
+                FlymeSwitch(
                     checked = loudness,
                     onCheckedChange = {
                         loudness = it; vm.player.setLoudnessNorm(it)
                     },
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = c.ink,
-                        checkedThumbColor = if (c.dark) Color(0xFF111114) else Color.White,
-                    ),
-                    modifier = Modifier.semantics { contentDescription = "响度均衡开关" },
+                    desc = "响度均衡开关",
                 )
             }
             Spacer(Modifier.height(20.dp))
@@ -1538,60 +1922,222 @@ fun EqSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QueueSheet(vm: AppViewModel, onDismiss: () -> Unit) {
-    val c = LocalFlyme.current
-    val state by vm.player.state.collectAsState()
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
-        Column(Modifier.padding(bottom = 24.dp)) {
-            Text("播放队列 ${state.queue.size} 首", fontSize = 20.sp, lineHeight = 26.sp,
-                fontWeight = FontWeight.Bold, color = c.ink,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-            LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                itemsIndexed(state.queue) { i, t ->
-                    TrackRow(
-                        track = t, coverUrl = vm.coverOf(t),
-                        isFavorite = vm.store.isFavorite(t),
-                        isCurrent = i == state.currentIndex,
-                        onClick = { vm.player.playAt(i) },
-                        onToggleFavorite = { vm.store.toggleFavorite(t) },
-                    )
-                }
-            }
-        }
-    }
-}
-
+/**
+ * 播放页评论弹窗：近全屏展开（不再只露一点点），热门 + 最新
+ * 完整显示，复用评论页的边框卡片（楼层/点赞数/头像/时间齐全），
+ * 热门可展开全部、最新分页加载更多。数据走 ContentApi（与评论
+ * 页同一接口），不再用只有昵称+正文的旧 hotComments。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommentsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     val c = LocalFlyme.current
+    val motionIntensity = rememberFlymeMotionIntensity()
+    // 评论本机喜欢状态上提保存：列表滚动回收不丢，关弹窗即清
+    val likedComments = remember {
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    }
     val state by vm.player.state.collectAsState()
-    var comments by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    val track = state.current
+    var hot by remember { mutableStateOf<List<ContentApi.SongComment>>(emptyList()) }
+    var latest by remember { mutableStateOf<List<ContentApi.SongComment>>(emptyList()) }
+    var total by remember { mutableLongStateOf(0L) }
+    var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hotExpanded by remember { mutableStateOf(false) }
+    var noMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(state.current?.key) {
-        val t = state.current ?: return@LaunchedEffect
-        if (t.source != "netease") { error = "评论仅网易云歌曲可用"; return@LaunchedEffect }
+
+    fun load() {
+        val t = track ?: return
+        if (t.source != "netease") {
+            loading = false
+            error = "评论仅网易云歌曲可用，这首歌的来源暂时没有评论区"
+            return
+        }
+        loading = true; error = null; noMore = false; hotExpanded = false
         scope.launch {
-            try { comments = vm.netease.hotComments(t.id) }
-            catch (e: Exception) { error = e.message ?: "评论加载失败" }
+            try {
+                val page = ContentApi.comments(t.id, offset = 0, limit = 20)
+                hot = page.hot; latest = page.latest; total = page.total
+                noMore = page.latest.size < 20 ||
+                    (page.total > 0 && page.latest.size >= page.total)
+            } catch (e: Exception) {
+                error = e.message ?: "评论加载失败"
+            }
+            loading = false
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
-        Column(Modifier.padding(bottom = 24.dp)) {
-            Text("热门评论", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, color = c.ink,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+    LaunchedEffect(track?.key) { load() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.air,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.92f)
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "歌曲评论", style = FlymeType.sheetTitle,
+                        fontWeight = FontWeight.Bold, color = c.ink,
+                    )
+                    Text(
+                        buildString {
+                            append(track?.name ?: "")
+                            if (track != null && track.artistText.isNotBlank()) {
+                                append(" · ${track.artistText}")
+                            }
+                            if (total > 0) append(" · 共 ${formatCount(total)} 条")
+                        },
+                        style = FlymeType.caption, color = c.ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        Icons.Outlined.Close, "关闭评论",
+                        tint = c.ink2, modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
             when {
-                error != null -> Text(error!!, fontSize = 14.sp, lineHeight = 18.sp, color = c.ink2,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
-                comments.isEmpty() -> LoadingCard("正在加载评论…")
-                else -> LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                    itemsIndexed(comments) { _, (user, content) ->
-                        Column(Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
-                            Text(user, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
-                            Text(content, fontSize = 15.sp, color = c.ink2, lineHeight = 22.sp)
+                loading -> LoadingCard("正在加载评论…")
+                error != null -> EmptyCard(
+                    "评论没加载出来", friendlyErrorMessage(error), "重试",
+                ) { load() }
+                hot.isEmpty() && latest.isEmpty() -> EmptyCard(
+                    "还没有评论", "这首歌在网易云暂时没有评论。",
+                )
+                else -> LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+                ) {
+                    if (hot.isNotEmpty()) {
+                        item {
+                            Text(
+                                "热门评论 · ${hot.size} 条",
+                                style = FlymeType.section,
+                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                        val shownHot = if (hotExpanded) hot else hot.take(5)
+                        itemsIndexed(shownHot) { index, comment ->
+                            CommentCard(comment, floorLabel = "热门 #${index + 1}")
+                            // 26 评论点赞爱心（真实点赞数为基数）
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                val likeKey = "hot:${comment.nickname}:" +
+                                    "${comment.timeMs}:${comment.content.hashCode()}"
+                                CommentHeartLike(
+                                    liked = likedComments[likeKey] == true,
+                                    likedCount = comment.likedCount,
+                                    intensity = motionIntensity,
+                                ) {
+                                    likedComments[likeKey] =
+                                        likedComments[likeKey] != true
+                                }
+                            }
+                        }
+                        if (hot.size > 5) {
+                            item {
+                                CommentMoreButton(
+                                    if (hotExpanded) "收起热门评论"
+                                    else "展开全部热门评论（共 ${hot.size} 条）",
+                                ) { hotExpanded = !hotExpanded }
+                            }
+                        }
+                    }
+                    if (latest.isNotEmpty()) {
+                        item {
+                            Text(
+                                "最新评论",
+                                style = FlymeType.section,
+                                fontWeight = FontWeight.SemiBold, color = c.ink,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                        itemsIndexed(latest) { index, comment ->
+                            CommentCard(comment, floorLabel = "#${index + 1}")
+                            // 26 评论点赞爱心（真实点赞数为基数）
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                val likeKey = "latest:${comment.nickname}:" +
+                                    "${comment.timeMs}:${comment.content.hashCode()}"
+                                CommentHeartLike(
+                                    liked = likedComments[likeKey] == true,
+                                    likedCount = comment.likedCount,
+                                    intensity = motionIntensity,
+                                ) {
+                                    likedComments[likeKey] =
+                                        likedComments[likeKey] != true
+                                }
+                            }
+                        }
+                        item {
+                            if (noMore) {
+                                Text(
+                                    "已显示全部评论",
+                                    style = FlymeType.caption, color = c.ink3,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    textAlign = TextAlign.Center,
+                                )
+                            } else {
+                                CommentMoreButton(
+                                    if (loadingMore) "加载中…" else "加载更多评论",
+                                    enabled = !loadingMore,
+                                ) {
+                                    val t = track
+                                    if (!loadingMore && t != null) {
+                                        loadingMore = true
+                                        scope.launch {
+                                            try {
+                                                val page = ContentApi.comments(
+                                                    t.id,
+                                                    offset = latest.size,
+                                                    limit = 20,
+                                                )
+                                                latest = latest + page.latest
+                                                if (page.latest.size < 20) {
+                                                    noMore = true
+                                                }
+                                                if (page.latest.isEmpty()) {
+                                                    vm.toast("没有更多评论了")
+                                                }
+                                            } catch (e: Exception) {
+                                                vm.toast(
+                                                    "加载失败：" +
+                                                        (e.message ?: "网络异常"),
+                                                )
+                                            }
+                                            loadingMore = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (track != null && track.source == "netease") {
+                        item {
+                            CommentMoreButton("在评论页打开") {
+                                onDismiss()
+                                vm.navigate(ContentComments(track))
+                            }
                         }
                     }
                 }
@@ -1651,7 +2197,7 @@ private fun ProgressBar(
         )
         Box(
             Modifier.fillMaxWidth().height(3.5.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                 .background(
                     if (c.dark) palette.deepSoft.copy(alpha = 0.35f)
                     else palette.deep.copy(alpha = 0.16f)
@@ -1659,7 +2205,7 @@ private fun ProgressBar(
         )
         Box(
             Modifier.width(trackW * progress.coerceIn(0f, 1f)).height(3.5.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(FlymeTokens.radiusChip))
                 .background(activeBrush),
         )
         Box(
