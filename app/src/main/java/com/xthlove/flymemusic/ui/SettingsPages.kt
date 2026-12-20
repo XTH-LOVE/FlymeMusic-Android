@@ -608,6 +608,7 @@ fun SettingsPage(vm: AppViewModel) {
                     Triple("go", "本地解析服务", "内嵌多平台解析，酷狗/酷我/咪咕等靠它"),
                     Triple("meting", "聚合解析通道", "网易/QQ 直链与歌词，支持无损"),
                     Triple("gd", "聚合解析通道（备用）", "网易/Joox 聚合解析"),
+                    Triple("altare", "自有后端通道", "搜索/歌词/封面备用，播放链接仍走原通道"),
                 )
                 channelRows.forEach { (key, title, desc) ->
                     SourceToggleRow(
