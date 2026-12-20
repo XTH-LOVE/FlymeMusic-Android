@@ -12,8 +12,8 @@ android {
         applicationId = "com.xthlove.flymemusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.4.0"
+        versionCode = 18
+        versionName = "0.4.1"
         // 内嵌 Go 服务 AAR 只打 arm64（用户 Redmi），控制体积
         ndk { abiFilters += "arm64-v8a" }
     }

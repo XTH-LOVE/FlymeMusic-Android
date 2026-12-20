@@ -49,14 +49,26 @@ class GdApi(
 
     private val goEnabled: Boolean get() = goMusic?.enabled == true
 
+    /**
+     * 本地 Go 服务按需拉起（2026-12-20 真机反馈修复）：旧逻辑
+     * 先判 goEnabled（baseUrl 为空即未启用）直接报错，而拉起
+     * 只发生在 GoMusicApi.getData 内部，酷狗/酷我/咪咕等
+     * GO_ONLY 音源永远走不到 getData，服务永远启动不了，
+     * 一直报「本地音乐服务启动中」。判启用前先拉起再判。
+     */
+    private suspend fun ensureGoStarted() {
+        if (goMusic != null && !goEnabled) LocalGoServer.ensureStarted()
+    }
+
     private fun sourceEnabled(source: String): Boolean =
         store?.isSourceEnabled(source) ?: true
 
-    /** 通道开关：go/meting/gd 可关；官方与跨源匹配不设开关。 */
+    /** 通道开关：go/meting/gd/altare 可关；官方与跨源匹配不设开关。 */
     private fun channelEnabled(channel: Channel): Boolean = when (channel) {
         Channel.LOCAL_GO, Channel.REMOTE_GO -> store?.isChannelEnabled("go") ?: true
         Channel.METING -> store?.isChannelEnabled("meting") ?: true
         Channel.GD -> store?.isChannelEnabled("gd") ?: true
+        Channel.ALTARE -> store?.isChannelEnabled("altare") ?: true
         Channel.OFFICIAL, Channel.CROSS -> true
     }
 
@@ -255,6 +267,29 @@ class GdApi(
     }
 
     /**
+     * 自有后端调用（2026-12-20 接入）：https://xth-altare.go.altare.global/music/api
+     * 协议兼容 GD（types=search|lyric|pic，source=netease|qq|kuwo）。
+     * 只接搜索/歌词/封面备用：新加坡出口 types=url 网易/酷我直链实测
+     * 为空（地区限制），播放直链绝不走这里，继续走现有通道。
+     * 不走 GD 代理/冷却/并发闸门，不写 GD params 缓存（防污染），
+     * 歌词由 lyric() 统一缓存兜住；搜索/封面结果不缓存，量小可接受。
+     */
+    private suspend fun altareCall(
+        params: Map<String, String>,
+        timeoutMs: Int = 8_000,
+    ): String {
+        val qs = params.entries.joinToString("&") { "${it.key}=${Http.enc(it.value)}" }
+        val url = "https://xth-altare.go.altare.global/music/api?$qs"
+        val (code, text) = Http.getDiag(url, timeoutMs = timeoutMs)
+        lastDiagnostic = "GET $url\nHTTP $code\n" + text.take(200)
+        if (code !in 200..299) {
+            throw IllegalStateException("自有后端请求失败：HTTP $code")
+        }
+        return validateJson(text)
+            ?: throw IllegalStateException("自有后端返回了非 JSON 内容")
+    }
+
+    /**
      * GD 调用：缓存 → 直连（浏览器头）→ 被 Cloudflare 拦/限流进冷却并
      * 试代理兜底 → 人话报错。普通网络错误重试一次。
      */
@@ -340,8 +375,13 @@ class GdApi(
         }
         // 自有服务器优先：配了地址先走自有（按所选音源），失败/空结果
         // 回落下面现有 GD/官方链路；酷狗等独占音源无回落，空即空、错即报错。
+        if (source in GoMusicApi.SOURCES) ensureGoStarted()
         if (source in GoMusicApi.GO_ONLY_SOURCES && !goEnabled) {
-            throw IllegalStateException("本地音乐服务启动中，稍后再试")
+            throw IllegalStateException(
+                "本地音乐服务启动失败" +
+                    (LocalGoServer.lastError.takeIf { it.isNotBlank() }
+                        ?.let { "：$it" } ?: "，稍后再试"),
+            )
         }
         // 搜索回落链：本地Go/自有 → 官方（自带封面，搜索场景提前）
         // → Meting → GD；健康度排序、失败换下一个。
@@ -350,6 +390,8 @@ class GdApi(
         if (source in listOf("netease", "qq")) candidates += Channel.OFFICIAL
         if (MetingApi.supports(source)) candidates += Channel.METING
         if (source in listOf("netease", "joox")) candidates += Channel.GD
+        // 自有后端搜索备用（只 netease/qq，不借此复活 kuwo 平台搜索）
+        if (source in listOf("netease", "qq")) candidates += Channel.ALTARE
         if (candidates.isEmpty()) {
             throw IllegalStateException("该音源已下线，请用网易云/QQ/Joox")
         }
@@ -373,6 +415,7 @@ class GdApi(
                     Channel.METING -> MetingApi.search(source, query)
                         .drop((page - 1).coerceAtLeast(0) * count).take(count)
                     Channel.GD -> gdSearch(source, query, page, count)
+                    Channel.ALTARE -> altareSearch(source, query, page, count)
                     else -> emptyList()
                 }
                 ChannelHealth.record(
@@ -401,6 +444,21 @@ class GdApi(
             "types" to "search", "source" to source, "name" to query,
             "count" to count.toString(), "pages" to page.toString(),
         ))
+        return parseGdSearch(text, source)
+    }
+
+    /** 自有后端搜索：协议与 GD 一致，解析共用 parseGdSearch。 */
+    private suspend fun altareSearch(
+        source: String, query: String, page: Int, count: Int,
+    ): List<Track> {
+        val text = altareCall(mapOf(
+            "types" to "search", "source" to source, "name" to query,
+            "count" to count.toString(), "pages" to page.toString(),
+        ))
+        return parseGdSearch(text, source)
+    }
+
+    private fun parseGdSearch(text: String, source: String): List<Track> {
         val arr = try { JSONArray(text) } catch (e: Exception) {
             throw IllegalStateException("搜索结果解析失败")
         }
@@ -556,6 +614,7 @@ class GdApi(
         state: ResolveState,
         stopOnPlayableStash: Boolean = false,
         stageBudgetMs: Long = 12_000L,
+        attemptCapMs: Long = 9_000L,
     ): String? {
         val stageStarted = System.currentTimeMillis()
         var stageFailed = false
@@ -576,7 +635,9 @@ class GdApi(
             // 后段才启动，旧版会跨过 30 秒硬截止、整单超时把
             // 已暂存的可播候选一起丢掉。按剩余预算截断本次
             // 尝试（留 1.5 秒收尾），超时只废这一档、暂存保留。
-            val budgetMs = minOf(RESOLVE_DEADLINE_MS - elapsed - 1_500, 9_000L)
+            val budgetMs = minOf(
+                RESOLVE_DEADLINE_MS - elapsed - 1_500, attemptCapMs,
+            )
             if (budgetMs <= 0) break
             val probed = try {
                 withTimeoutOrNull(budgetMs) {
@@ -738,7 +799,11 @@ class GdApi(
             tryAttempts(
                 lxAttempts, durationMs, null, startedAt, state,
                 stopOnPlayableStash = true,
-                stageBudgetMs = 14_000L,
+                stageBudgetMs = 16_000L,
+                // 聚合脚本逐后端串行试错，wy 实测 12 秒才成功
+                // （2026-12-20 用户脚本 Node 实测）；旧单次上限
+                // 9 秒到点取消，脚本永远差一口气、表现为全失败
+                attemptCapMs = 14_000L,
             )?.let { return it }
             // 只采用 LX 自己的暂存（channel==null），不抢先
             // 采用内置暂存跳过后面的跨源找完整版
@@ -756,6 +821,7 @@ class GdApi(
         suspend fun builtinStage(): String? {
             val label = Track.SOURCE_LABELS[fb.source] ?: fb.source
             state.onProgress?.invoke("正在用${label}音源解析…")
+            if (fb.source in GoMusicApi.SOURCES) ensureGoStarted()
             val candidates = mutableListOf<Channel>()
             if (goEnabled && fb.source in GoMusicApi.SOURCES) {
                 candidates += goChannel
@@ -791,13 +857,17 @@ class GdApi(
         val secondStage = if (searchedViaLx) builtinStage() else lxStage()
         if (secondStage != null) return secondStage
 
-        // 跨源匹配找整曲：QQ/已下线源经 Joox 再备网易；
-        // 网易↔Joox 互备。目标音源被用户关掉时不参与。
-        val crossSources = when (fb.source) {
-            "netease" -> listOf("joox")
-            "joox" -> listOf("netease")
-            else -> listOf("joox", "netease")
-        }
+        // 跨源匹配找整曲（2026-12-20 扩围：旧版只试 joox/netease，
+        // 周杰伦等版权歌网易只有翻唱、QQ 只有试听，酷我/酷狗/咪咕
+        // 明明有完整版却不在名单里，永远播不了）。顺序
+        // joox→kuwo→kugou→migu→qq→netease，排除本源自身；
+        // 未开启的源不参与（下方 sourceEnabled 检查）。酷狗/酷我/
+        // 咪咕靠本地 Go 搜索，Go 没起来时 matchInSource 吞错
+        // 返回 null 继续下一个源，不中断整条跨源链；总预算/
+        // 软截止逻辑不变，源多了也不会拖过解析截止。
+        val crossSources = listOf(
+            "joox", "kuwo", "kugou", "migu", "qq", "netease",
+        ).filter { it != fb.source }
         for (alt in crossSources) {
             if (!sourceEnabled(alt)) continue
             val elapsed = System.currentTimeMillis() - startedAt
@@ -822,7 +892,11 @@ class GdApi(
             if (channelEnabled(Channel.METING) && MetingApi.supports(alt)) {
                 attempts += MetingApi.streamCandidates(match, br)
             }
-            if (channelEnabled(Channel.GD)) {
+            // GD 只支持 netease/joox，酷我/酷狗/咪咕/QQ 跨源
+            // 只走 Go/Meting，不拿 GD 去打不支持的源
+            if (channelEnabled(Channel.GD) &&
+                alt in listOf("netease", "joox")
+            ) {
                 attempts += gdCandidates(alt, match.urlId, br)
             }
             tryAttempts(
@@ -830,15 +904,21 @@ class GdApi(
             )?.let { return it }
         }
         pickBestStash(state, startedAt)?.let { return it }
+        // LX 全失败时把每个脚本的失败原因带进报错（2026-12-20
+        // 诊断增强），不再只给笼统失败
+        val lxDetail = lx?.lastMusicUrlFailures()
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString("；", prefix = "。LX 音源：")
+            ?: ""
         if (state.sawPreview) {
             throw IllegalStateException(
                 "「${track.name}」各音源只返回试听片段，已换源仍无完整版，" +
-                    "稍后重试或换一首",
+                    "稍后重试或换一首$lxDetail",
             )
         }
         throw IllegalStateException(
             "「${track.name}」暂无可播放链接（各通道均未返回，可能是版权下架）" +
-                (state.lastError?.message?.let { "：$it" } ?: ""),
+                (state.lastError?.message?.let { "：$it" } ?: "") + lxDetail,
         )
     }
 
@@ -931,6 +1011,20 @@ class GdApi(
                     "types" to "pic", "source" to fb.source,
                     "id" to fb.picId, "size" to size.toString(),
                 ))
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { null }
+            val url = text?.let {
+                try { JSONObject(it).optString("url") } catch (e: Exception) { "" }
+            } ?: ""
+            if (url.isNotBlank()) return url
+        }
+        if (fb.source == "netease" && channelEnabled(Channel.ALTARE)) {
+            // 自有后端封面备用（GD 失败后、Meting 兜底前）
+            val text = try {
+                altareCall(mapOf(
+                    "types" to "pic", "source" to fb.source,
+                    "id" to fb.picId, "size" to size.toString(),
+                ), timeoutMs = 6_000)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { null }
             val url = text?.let {
@@ -1120,10 +1214,13 @@ class GdApi(
             }
             return lyric(jooxTrack)
         }
+        if (fb.source in GoMusicApi.SOURCES) ensureGoStarted()
         val candidates = mutableListOf<Channel>()
         if (goEnabled && fb.source in GoMusicApi.SOURCES) candidates += goChannel
         if (MetingApi.supports(fb.source)) candidates += Channel.METING
         candidates += if (fb.source == "qq") Channel.OFFICIAL else Channel.GD
+        // 自有后端歌词备用（netease/qq/kuwo；joox 后端不支持）
+        if (fb.source in listOf("netease", "qq", "kuwo")) candidates += Channel.ALTARE
         for (channel in ChannelHealth.ordered(candidates.enabledOnly())) {
             if (System.currentTimeMillis() >= deadline) break
             val started = System.currentTimeMillis()
@@ -1138,6 +1235,14 @@ class GdApi(
                         Channel.LOCAL_GO, Channel.REMOTE_GO -> goMusic!!.lyric(fb)
                         Channel.METING -> MetingApi.lyric(fb)
                         Channel.OFFICIAL -> ExtraApi.qqLyric(fb.lyricId)
+                        Channel.ALTARE -> {
+                            val text = altareCall(mapOf(
+                                "types" to "lyric", "source" to fb.source,
+                                "id" to fb.lyricId,
+                            ), timeoutMs = 6_000)
+                            val o = JSONObject(text)
+                            parseLrc(o.optString("lyric"), o.optString("tlyric"))
+                        }
                         Channel.GD -> {
                             // GD 歌词单次 6s、不重试、不走慢代理：
                             // 超时立即换 Meting/Go/官方备用，不 hammering
