@@ -992,7 +992,8 @@ class Store(context: Context) {
     }
 
     /**
-     * 解析通道开关：go=本地Go/自有服务器，meting=Meting 接口，gd=GD 接口。
+     * 解析通道开关：go=本地Go/自有服务器，meting=Meting 接口，gd=GD 接口，
+     * altare=自有后端（搜索/歌词/封面备用，不取播放直链）。
      * 关掉的通道不进搜索/直链/歌词回落链。官方通道（网易/QQ）不设开关。
      * 至少保留一个通道开启。
      */
@@ -1392,7 +1393,7 @@ class Store(context: Context) {
         )
 
         /** 可开关的解析通道。 */
-        val PARSE_CHANNELS = listOf("go", "meting", "gd")
+        val PARSE_CHANNELS = listOf("go", "meting", "gd", "altare")
 
         /**
          * 默认关闭的平台音源（实测放不了歌/只有试听片段，见上方说明）：

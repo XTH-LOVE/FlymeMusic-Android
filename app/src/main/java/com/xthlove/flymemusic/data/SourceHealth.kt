@@ -22,7 +22,7 @@ object SourceHealth {
         val detail: String,
     )
 
-    val CHANNELS = listOf("本地 Go 服务", "自有音乐服务器", "Meting 备用", "GD 接口", "网易云官方", "QQ 音乐官方")
+    val CHANNELS = listOf("本地 Go 服务", "自有音乐服务器", "Meting 备用", "GD 接口", "自有后端", "网易云官方", "QQ 音乐官方")
 
     /** 并行探测全部通道，结果顺序与 CHANNELS 一致。 */
     suspend fun probeAll(context: Context, store: Store): List<Probe> = coroutineScope {
@@ -94,6 +94,18 @@ object SourceHealth {
                                 else -> done(Status.OK, "搜索正常 · $base")
                             }
                         }
+                        else -> done(Status.WARN, "异常响应 HTTP $code")
+                    }
+                }
+                "自有后端" -> {
+                    // 自建后端（Altare 新加坡）：搜索/歌词/封面备用通道，
+                    // 健康检查 ok:true 即通；播放直链不走它（海外出口为空）。
+                    val (code, text) = Http.getDiag(
+                        "https://xth-altare.go.altare.global/health", timeoutMs = 8_000)
+                    val ok = try { JSONObject(text).optBoolean("ok") } catch (e: Exception) { false }
+                    when {
+                        code == -1 -> done(Status.ERROR, "连不上：$text")
+                        code in 200..299 && ok -> done(Status.OK, "搜索/歌词/封面备用正常 · xth-altare.go.altare.global")
                         else -> done(Status.WARN, "异常响应 HTTP $code")
                     }
                 }

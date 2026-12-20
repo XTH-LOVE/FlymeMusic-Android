@@ -13,6 +13,9 @@ enum class Channel(val label: String, val baseRank: Int) {
     LOCAL_GO("本地Go", 0),
     REMOTE_GO("自有服务器", 0),
     METING("Meting", 1),
+    // 自有后端（Altare 新加坡，2026-12-20 接入）：只做搜索/歌词/封面备用，
+    // 海外出口 types=url 直链为空（地区限制实测），不进播放直链链。
+    ALTARE("自有后端", 2),
     GD("GD", 2),
     OFFICIAL("官方", 3),
     CROSS("跨源匹配", 4),

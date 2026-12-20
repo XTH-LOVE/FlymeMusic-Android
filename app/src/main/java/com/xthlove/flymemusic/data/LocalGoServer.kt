@@ -25,6 +25,9 @@ import java.io.File
 object LocalGoServer {
     @Volatile var baseUrl: String = ""
         private set
+    /** 最近一次启动失败原因（给用户看，不再笼统报启动中）。 */
+    @Volatile var lastError: String = ""
+        private set
     @Volatile private var starting = false
     @Volatile private var appContext: Context? = null
     @Volatile private var lastUsedAtMs: Long = 0L
@@ -48,6 +51,14 @@ object LocalGoServer {
     /** 幂等启动 + 健康检查；失败静默（回落链还有 Meting/GD/官方）。 */
     suspend fun ensureStarted(context: Context? = null) {
         touch()
+        if (running) return
+        // 已有启动在途时等它完成，不要立刻返回让调用方误判未启用
+        var waited = 0
+        while (starting && waited < 15_000) {
+            delay(150)
+            waited += 150
+            if (running) return
+        }
         if (running || starting) return
         val ctx = context?.applicationContext ?: appContext ?: return
         starting = true
@@ -60,6 +71,7 @@ object LocalGoServer {
             if (port <= 0 || Mobile.port() != port) {
                 runCatching { Mobile.stop() }
                 baseUrl = ""
+                lastError = "本地服务端口异常（port=$port）"
                 return
             }
             val base = "http://127.0.0.1:$port"
@@ -68,6 +80,7 @@ object LocalGoServer {
                 val (code, _) = Http.getDiag("$base/healthz", timeoutMs = 2_000)
                 if (code in 200..299) {
                     baseUrl = base
+                    lastError = ""
                     touch()
                     startIdleWatcher()
                     return
@@ -76,8 +89,10 @@ object LocalGoServer {
             }
             runCatching { Mobile.stop() }
             baseUrl = ""
-        } catch (_: Exception) {
+            lastError = "本地服务健康检查未通过"
+        } catch (e: Exception) {
             baseUrl = ""
+            lastError = e.message ?: e.javaClass.simpleName
         } finally {
             starting = false
         }
