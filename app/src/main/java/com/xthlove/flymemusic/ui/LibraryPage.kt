@@ -75,14 +75,19 @@ import kotlinx.coroutines.launch
  *   热搜默认 5 条可展开，我的歌单/智能歌单/最近使用/入口分组。
  * - 离线筛选：已下载 + 播放缓存 + 本地导入，断网可播的都在这。
  */
-// 搜索入口只留最好用的（真机反馈音源太多）：全部 + 网易云/QQ/Joox。
-// 收藏/本地/离线不再占搜索筛选（我的页与本地音乐/下载页有入口）；
-// 「全部」仍合并全部已开启音源搜索，只是单源筛选只给这三个。
+// 单源筛选跟随设置开关（2026-12-20 用户反馈后改为跟随开关：
+// 旧版只给全部/网易云/QQ/Joox，设置里开启酷狗/酷我/咪咕等后
+// 搜索页不出现对应按钮，用户以为没生效）。filters 已按
+// isSourceEnabled 过滤，开启哪个平台就出现哪个按钮，平台按钮
+// 多了在胶囊行横滑即可。收藏/本地/离线不占搜索筛选（我的页
+// 与本地音乐/下载页有入口）；「全部」合并全部已开启音源搜索。
 // 其后追加导入 LX 脚本声明的子源平台（LX·QQ音乐/LX·酷狗音乐…，
 // 音源管理里逐平台开关），单选时按该平台搜曲库、播放走脚本取链；
 // 不并入「全部」（与平台结果重复、去重会把 LX 条目挤掉）。
 private val SOURCE_FILTERS = listOf(
     "全部" to "all", "网易云" to "netease", "QQ" to "qq", "Joox" to "joox",
+    "酷狗" to "kugou", "酷我" to "kuwo", "咪咕" to "migu",
+    "汽水" to "soda", "B站" to "bilibili", "5sing" to "fivesing",
 )
 private val NETWORK_SOURCES = listOf(
     "netease", "qq", "joox", "kugou", "kuwo", "migu",
