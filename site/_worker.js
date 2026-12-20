@@ -595,8 +595,11 @@ export default {
           out.set("Cache-Control", "public, max-age=86400");
           return new Response(upstream.body, { status: upstream.status, headers: out });
         }
-      } catch (e) { /* 落到静态资产 / 404 */ }
-      return env.ASSETS.fetch(request);
+      } catch (e) { /* 上游失败明确报错，绝不回落首页 HTML 冒充 APK */ }
+      return new Response("download_not_ready", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
     }
 
     return env.ASSETS.fetch(request);
