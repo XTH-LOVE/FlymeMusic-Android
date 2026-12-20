@@ -37,6 +37,23 @@ class LxSourceManager private constructor(context: Context) {
 
     fun logsOf(id: String): List<String> = engine.logsOf(id)
 
+    /**
+     * 最近一次 musicUrl 解析中每个脚本的失败原因（2026-12-20
+     * 诊断增强：旧版 LX 全失败只给笼统报错，用户无从判断是
+     * 脚本死了、冷却了还是没候选）。GdApi 最终报错时汇总展示。
+     */
+    private val musicUrlFailures =
+        java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun lastMusicUrlFailures(): List<String> =
+        synchronized(musicUrlFailures) { musicUrlFailures.toList() }
+
+    private fun noteMusicUrlFailure(line: String) {
+        synchronized(musicUrlFailures) {
+            if (line !in musicUrlFailures) musicUrlFailures += line
+        }
+    }
+
     // ---------- 导入 / 管理 ----------
 
     /** 导入（或同内容更新）脚本；更新时销毁旧会话，下次使用按新正文重建。 */
@@ -203,9 +220,26 @@ class LxSourceManager private constructor(context: Context) {
         track: Track,
         br: Int,
     ): List<suspend () -> com.xthlove.flymemusic.data.StreamCandidate?> {
+        synchronized(musicUrlFailures) { musicUrlFailures.clear() }
         val attempts =
             mutableListOf<suspend () -> com.xthlove.flymemusic.data.StreamCandidate?>()
-        for (candidate in candidates(track, "musicUrl")) {
+        val cands = candidates(track, "musicUrl")
+        if (cands.isEmpty()) {
+            // 无候选也要说清为什么：没导入/全禁用/全在冷却/
+            // 子源平台被关/脚本未声明该平台
+            val enabled = store.scripts.value.filter { it.enabled }
+            val cooling = enabled.filter { it.inCooldown() }
+            noteMusicUrlFailure(
+                when {
+                    store.scripts.value.isEmpty() -> "未导入任何 LX 脚本"
+                    enabled.isEmpty() -> "LX 脚本全部被禁用"
+                    cooling.size == enabled.size ->
+                        "LX 脚本全部在失败冷却中（${cooling.joinToString("、") { it.meta.name }}）"
+                    else -> "没有脚本声明/开启该曲目的子源平台"
+                },
+            )
+        }
+        for (candidate in cands) {
             val def = try {
                 resolveDef(candidate, "musicUrl")
             } catch (e: CancellationException) {
@@ -215,10 +249,32 @@ class LxSourceManager private constructor(context: Context) {
                     candidate.record.id, false, 0,
                     e.message ?: "初始化失败",
                 )
+                noteMusicUrlFailure(
+                    "${candidate.record.meta.name}：初始化失败 ${e.message ?: ""}",
+                )
                 null
             } ?: continue
             val picked = LxProtocol.pickQuality(br, def.qualitys)
-            if (picked.isBlank()) continue // 声明档全高于请求档，只降不升
+            if (picked.isBlank()) {
+                noteMusicUrlFailure(
+                    "${candidate.record.meta.name}·${def.key}：" +
+                        "声明音质 ${def.qualitys} 全高于请求档 ${br}k",
+                )
+                continue // 声明档全高于请求档，只降不升
+            }
+            // 同一首歌同一脚本只记一次失败：旧版每个音质档位
+            // 失败各记一笔，一首歌四档全挂就 consecutiveFail
+            // 冲到 4，再加歌词失败直接进 2 分钟冷却，后续所有
+            // 歌 LX 候选被 candidates() 全滤掉，表现为「所有
+            // LX 音源都听不了」。健康度按「脚本×歌曲」记。
+            val failRecorded = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun recordFailOnce(latencyMs: Long, error: String) {
+                if (failRecorded.compareAndSet(false, true)) {
+                    store.recordResult(
+                        candidate.record.id, false, latencyMs, error,
+                    )
+                }
+            }
             // 阶梯从 picked 只往下：旧版固定补 320k，128k 请求
             // 试听被拒后反而升到 320k 再试，绕过用户音质设置
             val capKbps = com.xthlove.flymemusic.data.StreamGuard
@@ -259,20 +315,26 @@ class LxSourceManager private constructor(context: Context) {
                                 )
                             },
                             onRejected = { verdict ->
-                                store.recordResult(
-                                    candidate.record.id, false,
+                                recordFailOnce(
                                     System.currentTimeMillis() - started,
                                     "直链被判$verdict（试听/无效）",
+                                )
+                                noteMusicUrlFailure(
+                                    "${candidate.record.meta.name}·${def.key}·$quality：" +
+                                        "直链被判$verdict（试听/无效）",
                                 )
                             },
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        store.recordResult(
-                            candidate.record.id, false,
+                        recordFailOnce(
                             System.currentTimeMillis() - started,
                             e.message ?: "取直链失败",
+                        )
+                        noteMusicUrlFailure(
+                            "${candidate.record.meta.name}·${def.key}·$quality：" +
+                                (e.message ?: "取直链失败"),
                         )
                         null
                     }
@@ -457,7 +519,7 @@ class LxSourceManager private constructor(context: Context) {
         // 表现为「一直转圈然后走别的通道」。15s 与 GdApi 整体
         // 30s 解析截止配合：脚本返回试听链被拒后，还要留足
         // 时间给内置通道/跨源找整曲，不能让脚本吃满预算。
-        private const val MUSIC_URL_TIMEOUT_MS = 10_000L
+        private const val MUSIC_URL_TIMEOUT_MS = 15_000L
 
         @Volatile
         private var instance: LxSourceManager? = null

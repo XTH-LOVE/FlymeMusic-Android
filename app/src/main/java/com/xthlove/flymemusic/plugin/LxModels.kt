@@ -133,24 +133,45 @@ object LxProtocol {
         if (info.optString("songName").isBlank()) info.put("songName", track.name)
         info.put("singer", track.artists.joinToString(" / "))
         info.put("source", lxKey)
-        if (info.optString("songmid").isBlank()) {
-            info.put("songmid", track.urlId.ifBlank { track.id })
+        // 平台 ID 字段逐平台对齐（2026-12-20 用用户脚本实测：
+        // 聚合脚本 songId = hash ?? songmid ?? id 全平台共用，
+        // kg 强依赖 hash、mg 强依赖 copyrightId，缺了直接抛
+        // 「无法获取歌曲ID」；tx/wy/kw 用 songmid）。
+        // extra 铺底可能带串台字段：非酷狗曲目 extra 里的 hash
+        // 会被脚本 hash 优先取走当歌曲 ID，必须剔除；copyrightId
+        // 同理只留咪咕。
+        val platform = platformOfKey(lxKey)
+        if (platform != "kugou") info.remove("hash")
+        if (platform != "migu") info.remove("copyrightId")
+        // 可用 id：urlId/id 互为兜底，QQ 占位 "0" 不算可用
+        fun usable(v: String) = v.takeIf { it.isNotBlank() && it != "0" }
+        val primaryId = usable(track.urlId) ?: usable(track.id) ?: ""
+        val extraSongmid = usable(info.optString("songmid"))
+        when (platform) {
+            "kugou" -> {
+                // 酷狗 id 本身即文件 hash（Go 搜索口径），
+                // extra.hash 优先，其次 urlId/id；songmid 同步给 hash
+                val hash = usable(info.optString("hash")) ?: primaryId
+                info.put("hash", hash)
+                info.put("songmid", hash)
+            }
+            "migu" -> {
+                val cid = usable(info.optString("copyrightId"))
+                    ?: usable(track.id) ?: primaryId
+                info.put("copyrightId", cid)
+                info.put("songmid", extraSongmid ?: cid)
+            }
+            else -> {
+                // tx=songmid(mid)、wy=歌曲 id、kw=rid，
+                // 三者都在 urlId（QQ 官方搜索 urlId=mid）
+                info.put("songmid", extraSongmid ?: primaryId)
+            }
         }
-        // LX 桌面端 musicInfo 带 id；不少脚本 wy/mg 直接读 musicInfo.id，
-        // 缺了会报「无法获取歌曲ID」。QQ 的 id 是数字 songid、songmid 是
-        // mid，两者分开给，脚本按 hash ?? songmid ?? id 取不会取错。
-        if (info.optString("id").isBlank()) info.put("id", track.id)
-        // 酷狗脚本普遍先读 hash；本地 Go 搜索的 extra 里有就已铺底，
-        // 没有时用曲目 id 兜底（酷狗 id 本身多为文件 hash）。
-        if (platformOfKey(lxKey) == "kugou" && info.optString("hash").isBlank()) {
-            info.put("hash", track.urlId.ifBlank { track.id })
-        }
-        // 咪咕脚本用 copyrightId 校验/取链；extra 没有时以 id 兜底。
-        if (platformOfKey(lxKey) == "migu" &&
-            info.optString("copyrightId").isBlank()
-        ) {
-            info.put("copyrightId", track.id)
-        }
+        // LX 桌面端 musicInfo 带 id；不少脚本 wy/mg 直接读 musicInfo.id。
+        // QQ 的 id 是数字 songid、songmid 是 mid，分开给；
+        // id 为占位 "0"/空时用 primaryId 兜底，不给脚本喂假 id。
+        val extraId = usable(info.optString("id"))
+        info.put("id", extraId ?: usable(track.id) ?: primaryId)
         info.put("albumName", track.album)
         if (track.albumId.isNotBlank()) info.put("albumId", track.albumId)
         // QQ 专辑 mid 存在 picId（封面拼 URL 用），脚本读 albumMid 时给上
