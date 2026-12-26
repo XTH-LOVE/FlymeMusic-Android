@@ -42,6 +42,47 @@ import com.xthlove.flymemusic.data.SceneTogetherSession
  * 角色/成员数/静默状态，静默共听等功能也以同一状态为准。
  */
 
+/**
+ * 一键一起听（播放页/迷你播放器入口共用）：
+ * - 已在房间：直接打开房间页；
+ * - 没在房间且正在播歌：用当前歌+队列直接建房（昵称自动取
+ *   账号昵称，其次上次一起听昵称，不填表），建好打开房间页邀请；
+ * - 没播歌：打开一起听页并明确引导先选歌，不做死按钮。
+ */
+fun quickTogether(vm: AppViewModel, onBeforeNavigate: () -> Unit = {}) {
+    val session = SceneTogetherSession.state.value
+    if (session.isInRoom) {
+        onBeforeNavigate()
+        vm.navigate(SceneTogether())
+        return
+    }
+    val ps = vm.player.state.value
+    if (ps.current == null || ps.queue.isEmpty()) {
+        vm.toast("先播放一首歌，再点一起听建房")
+        onBeforeNavigate()
+        vm.navigate(SceneTogether())
+        return
+    }
+    SceneTogetherSession.attachStore(vm.store)
+    val nickname = vm.account.state.value.profile?.nickname
+        ?.trim()?.ifBlank { null }
+        ?: vm.store.getString("sceneTogetherNickname", "").trim()
+            .ifBlank { "房主" }
+    vm.store.putString("sceneTogetherNickname", nickname)
+    val created = SceneTogetherSession.createAsHost(
+        vm.player, nickname, "")
+    if (created == null) {
+        vm.toast(
+            SceneTogetherSession.lastCreateError.ifBlank { "建房失败，请重试" })
+        onBeforeNavigate()
+        vm.navigate(SceneTogether())
+    } else {
+        vm.toast("房间 ${created.roomId} 已创建，把邀请发给朋友吧")
+        onBeforeNavigate()
+        vm.navigate(SceneTogether())
+    }
+}
+
 @Composable
 fun SceneTogetherHomeEntry(vm: AppViewModel) {
     val c = LocalFlyme.current
@@ -112,10 +153,10 @@ fun SceneTogetherPlayerButton(
     Box(
         Modifier.size(48.dp)
             .flymeClickable(
-                if (session.isInRoom) "一起听同步中，打开房间" else "打开一起听",
+                if (session.isInRoom) "一起听同步中，打开房间"
+                else "一起听：点一下直接建房",
             ) {
-                onBeforeNavigate()
-                vm.navigate(SceneTogether())
+                quickTogether(vm, onBeforeNavigate)
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -163,9 +204,8 @@ fun SceneTogetherPlayerChip(
     Row(
         Modifier.minTouchTarget().clip(RoundedCornerShape(FlymeTokens.radiusChip))
             .background(if (session.isInRoom) c.emerald else c.inset)
-            .flymeClickable("打开一起听") {
-                onBeforeNavigate()
-                vm.navigate(SceneTogether())
+            .flymeClickable("一起听：点一下直接建房") {
+                quickTogether(vm, onBeforeNavigate)
             }
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

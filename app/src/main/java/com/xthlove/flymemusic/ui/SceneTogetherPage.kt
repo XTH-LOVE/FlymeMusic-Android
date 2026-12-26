@@ -5,6 +5,19 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +50,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Share
@@ -62,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -69,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xthlove.flymemusic.data.LobbyResult
@@ -107,6 +123,17 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
     val motionIntensity = rememberFlymeMotionIntensity()
     val entranceRegistry = remember { mutableSetOf<Any>() }
     var celebrateKey by remember { mutableStateOf<String?>(null) }
+    // 表情喷洒：收到/发出纯表情消息时全屏爱心粒子（受动效强度控制）
+    var sprayKey by remember { mutableStateOf<String?>(null) }
+    val lastChatId = session.chat.lastOrNull()?.id
+    LaunchedEffect(lastChatId) {
+        val last = session.chat.lastOrNull() ?: return@LaunchedEffect
+        if (REACTION_GLYPHS.containsKey(last.text.trim())) {
+            sprayKey = last.id.ifBlank { "spray-${last.atMs}" }
+        }
+    }
+    // 结束小票
+    val lastSummary by SceneTogetherSession.lastSummary.collectAsState()
     val roomWatch = remember {
         object {
             var initialized = false
@@ -127,7 +154,10 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
     }
 
     var nickname by remember {
-        mutableStateOf(vm.store.getString("sceneTogetherNickname", ""))
+        // 昵称自动取账号昵称（没登录/没设昵称时用上次一起听昵称）
+        mutableStateOf(
+            vm.account.state.value.profile?.nickname?.trim()?.ifBlank { null }
+                ?: vm.store.getString("sceneTogetherNickname", ""))
     }
     var roomName by remember { mutableStateOf("") }
     // 创建时是否公开上大厅：默认私密，每次进页都默认关，须用户主动打开
@@ -736,6 +766,68 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                         ),
                     ) {
                         Column(Modifier.padding(16.dp)) {
+                            // 双头像 + 同步状态：房主与我（或首位成员）叠放
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box {
+                                    val hostMember = session.members.firstOrNull {
+                                        it.role == SceneTogetherRole.HOST
+                                    }
+                                    val otherMember = session.members.firstOrNull {
+                                        it.isMe &&
+                                            it.role != SceneTogetherRole.HOST
+                                    } ?: session.members.firstOrNull {
+                                        it.role != SceneTogetherRole.HOST
+                                    }
+                                    Box(
+                                        Modifier.size(44.dp).clip(CircleShape)
+                                            .background(palette.button),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            (hostMember?.nickname ?: "房").take(1),
+                                            style = FlymeType.body,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White)
+                                    }
+                                    if (otherMember != null) {
+                                        Box(
+                                            Modifier.padding(start = 30.dp)
+                                                .size(44.dp).clip(CircleShape)
+                                                .background(c.inset),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                otherMember.nickname.take(1),
+                                                style = FlymeType.body,
+                                                fontWeight = FontWeight.Bold,
+                                                color = c.ink)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        when {
+                                            session.hostLeft -> "房间已结束"
+                                            session.hostOffline ->
+                                                "房主掉线 · 等待重连或接任"
+                                            session.realtime ->
+                                                "同步中 · ${session.members.size} 人" +
+                                                    if (session.clockCalibrated)
+                                                        " · 时钟已校准" else ""
+                                            else -> session.realtimeStatus
+                                                .ifBlank { "连接中…" }
+                                        },
+                                        style = FlymeType.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.ink)
+                                    Text(
+                                        "已播 ${session.playedCount} 首 · " +
+                                            "进度误差目标半秒内",
+                                        style = FlymeType.micro, color = c.ink2)
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.Groups, null, tint = palette.deep,
                                     modifier = Modifier.size(22.dp))
@@ -764,12 +856,24 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                 }
                                 val code = session.shortCode.ifBlank { room.roomId }
                                 if (code.isNotBlank()) {
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text("房间口令", style = FlymeType.micro, color = c.ink2)
-                                        Text(code, style = FlymeType.display,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.deep, letterSpacing = 3.sp)
-                                    }
+                                    // 口令缩成一行小胶囊，点按复制
+                                    Text(
+                                        "口令 $code",
+                                        style = FlymeType.caption,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.deep,
+                                        letterSpacing = 1.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(
+                                                FlymeTokens.radiusChip))
+                                            .background(c.inset)
+                                            .flymeClickable("复制房间口令 $code") {
+                                                copyText("一起听口令", code)
+                                            }
+                                            .padding(
+                                                horizontal = 12.dp,
+                                                vertical = 7.dp),
+                                    )
                                 }
                             }
                             if (!session.silent && session.status.isNotBlank()) {
@@ -791,6 +895,26 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                     onShare = { shareRoom(room) },
                                     onCopy = { copyText("一起听口令", ticketCode) },
                                 )
+                                Spacer(Modifier.height(12.dp))
+                                // 邀请二维码（本地生成）：扫码打开官网链接直达房间
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TogetherQrImage(
+                                        com.xthlove.flymemusic.data
+                                            .TogetherDeepLink.webLink(ticketCode),
+                                        96.dp)
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("扫码进房间",
+                                            style = FlymeType.body,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.ink)
+                                        Text(
+                                            "朋友扫码打开链接直接加入；" +
+                                                "也可以点下面分享邀请链接。",
+                                            style = FlymeType.caption,
+                                            color = c.ink2)
+                                    }
+                                }
                                 Spacer(Modifier.height(12.dp))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -887,6 +1011,21 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                         Box(Modifier.size(8.dp).clip(CircleShape)
                                             .background(c.emerald))
                                     }
+                                    if (session.isHost && !m.isMe &&
+                                        m.role != SceneTogetherRole.HOST) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "移出", style = FlymeType.caption,
+                                            color = c.warn,
+                                            modifier = Modifier
+                                                .flymeClickable(
+                                                    "将 ${m.nickname} 移出房间") {
+                                                    val r = SceneTogetherSession
+                                                        .kickMember(m)
+                                                    vm.toast(r.message)
+                                                }
+                                                .padding(8.dp))
+                                    }
                                 }
                             }
                             if (session.isHost) {
@@ -903,6 +1042,38 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                             "私密房：只有拿到口令或链接的人能加入"
                                     },
                                 ) { SceneTogetherSession.setPublicLobby(it) }
+                            }
+                            if (session.isHost) {
+                                Spacer(Modifier.height(6.dp))
+                                PermissionSwitchRow(
+                                    title = "允许客人加歌",
+                                    subtitle = if (session.allowGuestAdd)
+                                        "客人搜到的歌直接入队并标注点歌人"
+                                    else "客人加歌会被回绝（切歌申请不受影响）",
+                                    checked = session.allowGuestAdd,
+                                ) {
+                                    SceneTogetherSession.setGuestPermissions(
+                                        it, session.allowGuestSkip)
+                                }
+                                PermissionSwitchRow(
+                                    title = "允许客人切歌",
+                                    subtitle = if (session.allowGuestSkip)
+                                        "客人点队列里的歌直接切过去"
+                                    else "客人点歌先申请，你批准才切",
+                                    checked = session.allowGuestSkip,
+                                ) {
+                                    SceneTogetherSession.setGuestPermissions(
+                                        session.allowGuestAdd, it)
+                                }
+                            } else {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "客人权限：加歌" +
+                                        (if (session.allowGuestAdd) "开" else "关") +
+                                        " · 切歌" +
+                                        (if (session.allowGuestSkip) "开（点队列直接切）"
+                                        else "申请制"),
+                                    style = FlymeType.caption, color = c.ink2)
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -1065,7 +1236,11 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                         else FontWeight.SemiBold,
                                     color = if (isCurrent) palette.deep else c.ink,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artistText, style = FlymeType.caption, color = c.ink2,
+                                Text(
+                                    track.artistText +
+                                        (session.queueAttribution[track.key]
+                                            ?.let { " · $it 点的" } ?: ""),
+                                    style = FlymeType.caption, color = c.ink2,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (track.durationMs > 0) {
@@ -1199,7 +1374,9 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                                 }
                                             else -> SceneActionChip(
                                                 Icons.Outlined.Add,
-                                                if (session.isHost) "加入" else "申请",
+                                                if (session.isHost) "加入"
+                                                else if (session.allowGuestAdd) "加歌"
+                                                else "已关闭",
                                                 filled = !session.isHost,
                                                 tint = palette.button,
                                             ) {
@@ -1211,6 +1388,8 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                                             .hostSync(vm.player)
                                                     }
                                                     vm.toast("《${track.name}》已加入队列")
+                                                } else if (!session.allowGuestAdd) {
+                                                    vm.toast("房主关了客人加歌")
                                                 } else if (
                                                     SceneTogetherSession
                                                         .requestAddTrack(track)
@@ -1218,10 +1397,9 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                                     requestedKeys =
                                                         requestedKeys + track.key
                                                     vm.toast(
-                                                        "已申请加歌《${track.name}》，" +
-                                                            "等房主通过")
+                                                        "《${track.name}》正在加入队列")
                                                 } else {
-                                                    vm.toast("这首歌无法申请加歌")
+                                                    vm.toast("这首歌无法加歌")
                                                 }
                                             }
                                         }
@@ -1295,7 +1473,14 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                                         color = c.ink2)
                                                 }
                                                 val glyph = REACTION_GLYPHS[msg.text.trim()]
-                                                if (glyph != null) {
+                                                if (msg.voicePath.isNotBlank()) {
+                                                    VoiceBubble(
+                                                        msg = msg,
+                                                        tint = if (msg.mine)
+                                                            Color.White
+                                                        else palette.deep,
+                                                    )
+                                                } else if (glyph != null) {
                                                     FineIcon(
                                                         glyph,
                                                         if (msg.mine) Color.White
@@ -1339,6 +1524,9 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                                 }
                             }
                             Spacer(Modifier.height(12.dp))
+                            // 长按语音条（不是实时连麦，录完发到房间点按播放）
+                            VoiceRecordButton(vm)
+                            Spacer(Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Row(
                                     Modifier.weight(1f).glass(999)
@@ -1411,6 +1599,21 @@ fun SceneTogetherPage(vm: AppViewModel, initialLink: String = "") {
                 .padding(top = 84.dp),
             onFinished = { celebrateKey = null },
         )
+        EmojiSpray(
+            triggerKey = sprayKey,
+            intensity = motionIntensity,
+            accent = palette.deep,
+            modifier = Modifier.fillMaxSize(),
+            onFinished = { sprayKey = null },
+        )
+        // 一起听结束小票（退出房间后展示，关掉即清）
+        if (room == null) {
+            lastSummary?.let { summary ->
+                TogetherSummaryDialog(summary) {
+                    SceneTogetherSession.clearSummary()
+                }
+            }
+        }
         // 统一分享面板宿主（房间邀请 / 当前歌曲）
         shareContent?.let { content ->
             UnifiedShareSheet(
@@ -1594,5 +1797,346 @@ internal fun SceneActionChip(
         Text(label, style = FlymeType.bodySmall,
             fontWeight = FontWeight.SemiBold,
             color = if (filled) Color.White else c.ink)
+    }
+}
+
+/** 邀请二维码：ZXing 本地生成（不引外部服务），白底黑码保证可扫。 */
+@Composable
+private fun TogetherQrImage(content: String, size: Dp) {
+    val bitmap = remember(content) {
+        runCatching {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                content, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512,
+                mapOf(
+                    com.google.zxing.EncodeHintType.MARGIN to 1,
+                    com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+                ),
+            )
+            val bmp = android.graphics.Bitmap.createBitmap(
+                matrix.width, matrix.height,
+                android.graphics.Bitmap.Config.ARGB_8888)
+            for (x in 0 until matrix.width) {
+                for (y in 0 until matrix.height) {
+                    bmp.setPixel(
+                        x, y,
+                        if (matrix[x, y]) android.graphics.Color.BLACK
+                        else android.graphics.Color.WHITE)
+                }
+            }
+            bmp
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap.asImageBitmap(), "一起听邀请二维码",
+            Modifier.size(size).clip(RoundedCornerShape(14.dp)),
+        )
+    }
+}
+
+/** 房主客人权限开关行（加歌/切歌，与大厅开关同风格）。 */
+@Composable
+private fun PermissionSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = LocalFlyme.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = FlymeType.body,
+                fontWeight = FontWeight.SemiBold, color = c.ink)
+            Text(subtitle, style = FlymeType.caption, color = c.ink2)
+        }
+        Switch(
+            checked = checked,
+            modifier = Modifier.a11ySwitch(title, checked),
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor =
+                    if (c.dark) Color(0xFF111114) else Color.White,
+                checkedTrackColor = c.ink,
+                uncheckedThumbColor = c.ink3,
+                uncheckedTrackColor = c.inset,
+            ),
+        )
+    }
+}
+
+/** 表情喷洒：爱心/闪光粒子从底部升起散开，受动效强度控制，不拦截触摸。 */
+@Composable
+private fun EmojiSpray(
+    triggerKey: String?,
+    intensity: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onFinished: () -> Unit,
+) {
+    if (triggerKey == null || intensity <= 0) {
+        LaunchedEffect(triggerKey) {
+            if (triggerKey != null) onFinished()
+        }
+        return
+    }
+    val progress = remember(triggerKey) { Animatable(0f) }
+    LaunchedEffect(triggerKey) {
+        progress.snapTo(0f)
+        progress.animateTo(
+            1f,
+            androidx.compose.animation.core.tween(
+                1400, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        )
+        onFinished()
+    }
+    val c = LocalFlyme.current
+    val colors = listOf(accent, c.emerald, Color(0xFFE5484D))
+    Box(modifier) {
+        val count = if (intensity == 1) 8 else 16
+        for (i in 0 until count) {
+            val p = progress.value
+            // 确定性散布：横向铺开、纵向升起、轻微左右摆
+            val xFrac = 0.08f + 0.84f * (i % 8) / 7f
+            val rise = (0.25f + 0.55f * ((i * 37) % 10) / 9f) * p
+            val sway = kotlin.math.sin((p * 6f + i).toDouble()).toFloat() * 14f
+            Box(
+                Modifier.fillMaxSize()
+                    .padding(
+                        start = (xFrac * 320).dp,
+                        top = (520 - rise * 520).dp,
+                    )
+                    .graphicsLayer {
+                        alpha = (1f - p).coerceIn(0f, 1f)
+                        translationX = sway
+                        val sc = 0.7f + 0.6f * p
+                        scaleX = sc; scaleY = sc
+                    },
+            ) {
+                FineIcon(
+                    if (i % 3 == 2) FineGlyph.Sparkle else FineGlyph.Heart,
+                    colors[i % colors.size],
+                    Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 语音条气泡：点按播放/停止（MediaPlayer 单例互斥）。 */
+@Composable
+private fun VoiceBubble(
+    msg: com.xthlove.flymemusic.data.TogetherChatMsg,
+    tint: Color,
+) {
+    var playing by remember(msg.id) { mutableStateOf(false) }
+    val player = remember { MediaPlayer() }
+    DisposableEffect(msg.id) {
+        onDispose {
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+    }
+    Row(
+        Modifier.flymeClickable(
+            if (playing) "停止播放语音" else "播放语音 ${msg.voiceDurMs / 1000} 秒",
+        ) {
+            if (playing) {
+                runCatching { player.stop() }
+                playing = false
+            } else {
+                runCatching {
+                    player.reset()
+                    player.setDataSource(msg.voicePath)
+                    player.setOnCompletionListener { playing = false }
+                    player.prepare()
+                    player.start()
+                    playing = true
+                }
+            }
+        }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            null, tint = tint, modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "语音 ${(msg.voiceDurMs + 999) / 1000}″",
+            style = FlymeType.body, color = tint,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/**
+ * 长按录语音条：按住录、松开发送（≤60 秒自动停）。
+ * 麦克风权限只在第一次长按时申请；没权限/录失败如实提示。
+ * 这是语音条消息，不是实时连麦。
+ */
+@Composable
+private fun VoiceRecordButton(vm: AppViewModel) {
+    val c = LocalFlyme.current
+    val context = LocalContext.current
+    var recording by remember { mutableStateOf(false) }
+    var recordSecs by remember { mutableStateOf(0) }
+    val recorderRef = remember { object { var recorder: MediaRecorder? = null; var file: java.io.File? = null; var startedAt = 0L } }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) vm.toast("没给麦克风权限，录不了语音条")
+        else vm.toast("已授权，再长按一次开始录")
+    }
+    fun stopAndSend() {
+        val recorder = recorderRef.recorder ?: return
+        recorderRef.recorder = null
+        recording = false
+        val durMs = System.currentTimeMillis() - recorderRef.startedAt
+        val ok = runCatching { recorder.stop() }.isSuccess
+        runCatching { recorder.release() }
+        val file = recorderRef.file
+        if (!ok || file == null || durMs < 600) {
+            vm.toast("录得太短了，长按住说话再松开")
+            return
+        }
+        val result = SceneTogetherSession.sendVoice(file, durMs)
+        vm.toast(result.message)
+    }
+    LaunchedEffect(recording) {
+        if (!recording) return@LaunchedEffect
+        recordSecs = 0
+        while (recording && recordSecs < 60) {
+            delay(1000)
+            recordSecs++
+        }
+        if (recording) stopAndSend()
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(FlymeTokens.radiusChip))
+            .background(if (recording) c.warn else c.inset)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            permissionLauncher.launch(
+                                Manifest.permission.RECORD_AUDIO)
+                            return@detectTapGestures
+                        }
+                        val dir = java.io.File(
+                            context.cacheDir, "together-voice")
+                            .apply { mkdirs() }
+                        val file = java.io.File(
+                            dir, "rec-${System.currentTimeMillis()}.m4a")
+                        val recorder = MediaRecorder()
+                        val started = runCatching {
+                            recorder.setAudioSource(
+                                MediaRecorder.AudioSource.MIC)
+                            recorder.setOutputFormat(
+                                MediaRecorder.OutputFormat.MPEG_4)
+                            recorder.setAudioEncoder(
+                                MediaRecorder.AudioEncoder.AAC)
+                            recorder.setAudioSamplingRate(16000)
+                            recorder.setAudioEncodingBitRate(32000)
+                            recorder.setOutputFile(file.absolutePath)
+                            recorder.prepare()
+                            recorder.start()
+                        }.isSuccess
+                        if (!started) {
+                            runCatching { recorder.release() }
+                            vm.toast("录音启动失败，检查麦克风是否被占用")
+                            return@detectTapGestures
+                        }
+                        recorderRef.recorder = recorder
+                        recorderRef.file = file
+                        recorderRef.startedAt = System.currentTimeMillis()
+                        recording = true
+                        tryAwaitRelease()
+                        if (recording) stopAndSend()
+                    },
+                )
+            }
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Mic, null,
+            tint = if (recording) Color.White else c.ink,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (recording) "正在录音 $recordSecs 秒 · 松开发送"
+            else "长按说话（语音条，非实时连麦）",
+            style = FlymeType.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (recording) Color.White else c.ink,
+        )
+    }
+}
+
+/** 一起听结束小票：时长/首数/谁点最多，票据风。 */
+@Composable
+private fun TogetherSummaryDialog(
+    summary: com.xthlove.flymemusic.data.TogetherSummary,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalFlyme.current
+    Dialog(onDismissRequest = onDismiss) {
+        FlymeCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp)) {
+                Text(
+                    "一起听小票", style = FlymeType.sheetTitle,
+                    fontWeight = FontWeight.Bold, color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    summary.roomName, style = FlymeType.caption, color = c.ink2)
+                Spacer(Modifier.height(14.dp))
+                val mins = summary.durationMs / 60_000
+                SummaryRow("一起听了", if (mins >= 1) "$mins 分钟" else "不到 1 分钟")
+                SummaryRow("播了", "${summary.playedCount} 首")
+                SummaryRow("成员", "${summary.memberCount} 人")
+                if (summary.topRequester.isNotBlank()) {
+                    SummaryRow(
+                        "点歌最多",
+                        "${summary.topRequester} · ${summary.topRequestCount} 首")
+                }
+                SummaryRow("聊天", "${summary.chatCount} 条")
+                if (summary.trackNames.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(0.5.dp)
+                        .background(c.hairline))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        summary.trackNames.takeLast(8)
+                            .joinToString(" · ") { "《$it》" },
+                        style = FlymeType.caption, color = c.ink2)
+                }
+                Spacer(Modifier.height(18.dp))
+                InkPillButton("收下小票") { onDismiss() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryRow(label: String, value: String) {
+    val c = LocalFlyme.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = FlymeType.bodySmall, color = c.ink2)
+        Spacer(Modifier.weight(1f))
+        Text(
+            value, style = FlymeType.body,
+            fontWeight = FontWeight.SemiBold, color = c.ink)
     }
 }

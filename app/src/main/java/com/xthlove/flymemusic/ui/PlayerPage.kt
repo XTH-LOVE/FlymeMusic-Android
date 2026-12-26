@@ -127,15 +127,28 @@ fun VinylDisc(
     val ownRotation = remember { Animatable(0f) }
     val rotation = sharedRotation ?: ownRotation
     DisposableEffect(Unit) { onDispose { onCoverBounds?.invoke(null) } }
+    // 小样 Konva 式唱片点按加速：转速倍率点按冲高、缓降回 1，
+    // 帧驱动积分转角（暂停/减少动态停转，点按也不加速）
+    val speedBoost = remember { Animatable(1f) }
+    val discScope = rememberCoroutineScope()
     LaunchedEffect(isPlaying, motionEnabled, animatorScale) {
         if (isPlaying && motionEnabled) {
-            val period = (14000f / animatorScale.coerceIn(0.25f, 2f)).toInt()
-            rotation.animateTo(
-                rotation.value + 360f,
-                infiniteRepeatable(tween(period, easing = LinearEasing), RepeatMode.Restart),
-            )
+            val baseDegPerMs = 360f /
+                (14000f / animatorScale.coerceIn(0.25f, 2f))
+            var lastMs = withFrameMillis { it }
+            while (true) {
+                val nowMs = withFrameMillis { it }
+                val dt = (nowMs - lastMs).coerceIn(0L, 64L)
+                lastMs = nowMs
+                if (dt > 0L) {
+                    rotation.snapTo(
+                        (rotation.value +
+                            baseDegPerMs * speedBoost.value * dt) % 360f,
+                    )
+                }
+            }
         } else {
-            rotation.stop()
+            speedBoost.snapTo(1f)
         }
     }
     val armAngle by animateFloatAsState(
@@ -235,6 +248,27 @@ fun VinylDisc(
                                 scale += (v.pulse * 0.016f + v.bass * 0.006f) * beatAmp
                             }
                             scaleX = scale; scaleY = scale
+                        }
+                    }
+                    // 点按唱片加速（小样手法）：只认短点按，
+                    // 横滑切歌词走 Pager 不受影响；连点叠加封顶
+                    .pointerInput(isPlaying, motionEnabled, motionIntensity) {
+                        if (!isPlaying || !motionEnabled) return@pointerInput
+                        detectTapGestures {
+                            discScope.launch {
+                                val peak = (speedBoost.value + 1.6f *
+                                    FlymeMotion.amplitude(motionIntensity)
+                                        .coerceAtLeast(0.45f))
+                                    .coerceAtMost(4.2f)
+                                speedBoost.snapTo(peak)
+                                speedBoost.animateTo(
+                                    1f,
+                                    tween(
+                                        1600,
+                                        easing = FlymeMotion.easeDecelerate,
+                                    ),
+                                )
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center,
