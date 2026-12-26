@@ -12,8 +12,8 @@ android {
         applicationId = "com.xthlove.flymemusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.4.1"
+        versionCode = 19
+        versionName = "0.4.2"
         // 内嵌 Go 服务 AAR 只打 arm64（用户 Redmi），控制体积
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -83,6 +83,8 @@ dependencies {
     // （23KB 纯 Java，中位切分量化 + vibrant/muted/dark/light 目标评分）。
     // 1.1.0 需 Kotlin 2.2 同样接不了，故锁定 1.0.0。
     implementation("androidx.palette:palette:1.0.0")
+    // 二维码本地生成（一起听邀请码，Apache-2.0，纯 Java 无传递依赖）
+    implementation("com.google.zxing:core:3.5.3")
     // Baseline Profile 本地安装（规则见 src/main/baselineProfiles/，
     // 生成说明见 docs/BASELINE_PROFILE.md；此前由 Compose 传递引入）
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
