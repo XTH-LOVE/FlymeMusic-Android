@@ -2717,6 +2717,15 @@ class PlayerController(
         PlaybackService.notifyExternalStateChanged()
     }
 
+    /**
+     * 临时变速（一起听漂移微调用）：只改播放器实际速度，
+     * 不写用户倍速设置、不动 UI 倍速显示；调用方负责恢复
+     * 到 store.playbackSpeed。核心播放链路不受影响。
+     */
+    fun setSpeedTransient(speed: Float) {
+        controller?.setPlaybackSpeed(speed.coerceIn(0.5f, 2f))
+    }
+
     private fun qualityLabel(br: Int): String =
         if (br >= 999) "无损优先" else "${br}kbps"
 
