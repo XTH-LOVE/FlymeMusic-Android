@@ -564,12 +564,23 @@ private fun MusicCard(
                 return@Column
             }
 
-            // 大数字：累计时长 + 歌曲/歌手
+            // 大数字：累计时长 + 歌曲/歌手（小样数字滚动：
+            // 入场从 0 滚到真值，读屏仍报真值）
+            val motionIntensity = rememberFlymeMotionIntensity()
+            val animatedHours = rememberCountUpValue(
+                (profile.totalMs / 3_600_000.0).toFloat(), motionIntensity,
+            )
+            val animatedSongs = rememberCountUpValue(
+                profile.distinctSongs.toFloat(), motionIntensity,
+            )
+            val animatedArtists = rememberCountUpValue(
+                profile.distinctArtists.toFloat(), motionIntensity,
+            )
             Spacer(Modifier.height(20.dp))
             Text("累计聆听", style = FlymeType.caption, color = c.ink3)
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    Stats.hoursText(profile.totalMs), fontSize = 54.sp, lineHeight = 62.sp,
+                    "%.1f".format(animatedHours), fontSize = 54.sp, lineHeight = 62.sp,
                     fontWeight = FontWeight.SemiBold, color = c.ink,
                     modifier = Modifier.a11yLabel(
                         "累计聆听 ${Stats.hoursText(profile.totalMs)} 小时",
@@ -587,10 +598,10 @@ private fun MusicCard(
                     horizontalAlignment = Alignment.End,
                 ) {
                     Text(
-                        "听过 ${profile.distinctSongs} 首歌", style = FlymeType.caption, color = c.ink2,
+                        "听过 ${animatedSongs.toInt()} 首歌", style = FlymeType.caption, color = c.ink2,
                     )
                     Text(
-                        "遇见 ${profile.distinctArtists} 位歌手", style = FlymeType.caption, color = c.ink2,
+                        "遇见 ${animatedArtists.toInt()} 位歌手", style = FlymeType.caption, color = c.ink2,
                     )
                 }
             }
