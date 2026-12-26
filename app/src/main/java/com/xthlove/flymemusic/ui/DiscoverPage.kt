@@ -60,13 +60,21 @@ internal fun RefreshOnResume(shouldRefresh: () -> Boolean, onRefresh: () -> Unit
     }
 }
 
-/** 时段关键词：歌单名/简介命中时加权，让推荐跟着一天的节奏走。 */
-private fun timeKeywords(hour: Int): List<String> = when (hour) {
-    in 5..9 -> listOf("清晨", "早上", "早安", "晨间", "通勤", "元气", "起床")
-    in 10..13 -> listOf("午后", "上午", "学习", "工作", "专注", "咖啡")
-    in 14..17 -> listOf("下午", "午后", "咖啡", "慵懒", "放松", "学习")
-    in 18..22 -> listOf("夜晚", "晚上", "晚安", "治愈", "放松", "微醺")
-    else -> listOf("深夜", "夜晚", "失眠", "晚安", "安静", "治愈")
+/** 时段场景（改版第1处）：天气压成一行后，场景入口接管主推与歌单加权。 */
+private data class DayScene(val label: String, val line: String, val keywords: List<String>)
+
+private val dayScenes = listOf(
+    DayScene("清晨", "用一首轻快的歌打开今天", listOf("清晨", "早上", "早安", "晨间", "通勤", "元气", "起床")),
+    DayScene("午后", "咖啡和阳光的味道", listOf("午后", "下午", "咖啡", "慵懒", "放松", "学习", "专注")),
+    DayScene("夜晚", "把一天慢慢放下", listOf("夜晚", "晚上", "晚安", "治愈", "放松", "微醺")),
+    DayScene("深夜", "陪你到睡意来临", listOf("深夜", "失眠", "晚安", "安静", "治愈")),
+)
+
+private fun sceneIndexForHour(hour: Int): Int = when (hour) {
+    in 5..9 -> 0
+    in 10..17 -> 1
+    in 18..22 -> 2
+    else -> 3
 }
 
 /** 加权无放回抽样（Efraimidis–Spirakis）：权重越高越容易被抽中，但不保证。 */
@@ -168,6 +176,10 @@ fun DiscoverPage(vm: AppViewModel) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
     var segment by remember { mutableIntStateOf(0) }
+    // 改版第1处：时段场景（默认按当前时段，可手动切换）
+    var sceneIndex by remember {
+        mutableIntStateOf(sceneIndexForHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)))
+    }
     val events by vm.store.events.collectAsState()
     val favorites by vm.store.favorites.collectAsState()
     val userPlaylists by vm.store.userPlaylists.collectAsState()
@@ -219,7 +231,7 @@ fun DiscoverPage(vm: AppViewModel) {
     fun playlistWeight(p: PlaylistSummary, artistWeights: Map<String, Double>): Double {
         var w = 1.0
         val text = p.name + " " + p.description
-        if (timeKeywords(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)).any { it in text }) w += 2.0
+        if (dayScenes[sceneIndex].keywords.any { it in text }) w += 2.0
         val artistHit = artistWeights.entries
             .filter { it.key.length >= 2 && it.key in text }
             .maxOfOrNull { it.value } ?: 0.0
@@ -484,6 +496,9 @@ fun DiscoverPage(vm: AppViewModel) {
     // 刷新中持续转、完成收起；触发仍走真实 refreshAll（整页拉新
     // 覆盖当日缓存），松手未过阈值不触发，与旧行为一致。
     val motionIntensity = rememberFlymeMotionIntensity()
+    // 小样 Anime.js stagger：推荐歌曲行错峰入场已播登记，
+    // 滚动重组不重播，换一批新歌才再播
+    val recStaggerRegistry = remember { mutableSetOf<Any>() }
     val pullState = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -585,51 +600,151 @@ fun DiscoverPage(vm: AppViewModel) {
         when (segment) {
             0 -> {
                 item {
-            // 每日推荐 + 私人 FM 固定入口（压缩版，推荐歌曲上方）
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentDaily) }) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile)).background(c.selectedBrush(tint)),
-                            contentAlignment = Alignment.Center,
+                    // 改版第1处：时段场景入口（天气已压成顶部一行横条）。
+                    // 切换场景真实影响：主推歌曲挑选 + 歌单加权重抽 + 今日电台文案/波形。
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        dayScenes.forEachIndexed { idx, sc ->
+                            val selected = idx == sceneIndex
+                            Box(
+                                Modifier.clip(RoundedCornerShape(FlymeTokens.radiusChip))
+                                    .background(if (selected) c.selectedBrush(tint) else c.insetBrush())
+                                    .flymeClickable("${sc.label}场景") {
+                                        if (idx != sceneIndex) {
+                                            sceneIndex = idx
+                                            if (pool.isNotEmpty()) {
+                                                recommend = pickPlaylists(
+                                                    12, moreRecommend.map { it.id }.toSet(),
+                                                )
+                                                moreRecommend = pickPlaylists(
+                                                    12, recommend.map { it.id }.toSet(),
+                                                )
+                                                persistPlaylists()
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    sc.label, style = FlymeType.label,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) c.onInk else c.ink2,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    // 改版第2处：大封面主推卡（真实封面/真实歌曲，点按即播）。
+                    // 主推按场景关键词在歌曲池里挑，挑不到按场景序号轮换，绝不编歌。
+                    val heroPool = (recSongs + newSongs + songPool).distinctBy { it.key }
+                    val hero = heroPool.firstOrNull { t ->
+                        dayScenes[sceneIndex].keywords.any { k ->
+                            k in t.name || k in t.album
+                        }
+                    } ?: heroPool.getOrNull(sceneIndex % maxOf(heroPool.size, 1))
+                    if (hero != null) {
+                        val heroIndex = heroPool.indexOf(hero)
+                        FlymeCard(
+                            Modifier.fillMaxWidth(),
+                            radius = FlymeTokens.radiusHero.value.toInt(),
+                            onClick = { vm.player.playClicked(heroPool, hero, heroIndex) },
+                            clickLabel = "播放主推《${hero.name}》，${hero.artistText}",
                         ) {
-                            Text(
-                                "${cal.get(Calendar.DAY_OF_MONTH)}",
-                                style = FlymeType.sheetTitle,
-                                fontWeight = FontWeight.Bold,
-                                color = c.onInk,
-                            )
+                            Row(
+                                Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CoverImage(
+                                    vm.coverOf(hero), hero.name, 112,
+                                    FlymeTokens.radiusCoverLarge.value.toInt(),
+                                )
+                                Spacer(Modifier.width(16.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${dayScenes[sceneIndex].label}主推",
+                                        style = FlymeType.caption,
+                                        fontWeight = FontWeight.SemiBold, color = c.emerald,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        hero.name, style = FlymeType.sheetTitle,
+                                        fontWeight = FontWeight.Bold, color = c.ink,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        hero.artistText, style = FlymeType.caption,
+                                        color = c.ink2, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            Modifier.size(40.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(c.selectedBrush(tint)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            FineIcon(
+                                                FineGlyph.Play, c.onInk,
+                                                Modifier.size(20.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            dayScenes[sceneIndex].line,
+                                            style = FlymeType.caption, color = c.ink2,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(androidx.compose.ui.res.stringResource(com.xthlove.flymemusic.R.string.discover_daily), style = FlymeType.cardTitle,
-                                fontWeight = FontWeight.SemiBold, color = c.ink,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(2.dp))
-                            Text("今日 30 首", style = FlymeType.caption, color = c.ink2,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    // 每日推荐 + 私人 FM 入口保留（压缩成一行小卡，主推在上）
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentDaily) }) {
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile)).background(c.selectedBrush(tint)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "${cal.get(Calendar.DAY_OF_MONTH)}",
+                                        style = FlymeType.sheetTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.onInk,
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(androidx.compose.ui.res.stringResource(com.xthlove.flymemusic.R.string.discover_daily), style = FlymeType.cardTitle,
+                                        fontWeight = FontWeight.SemiBold, color = c.ink,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text("今日 30 首", style = FlymeType.caption, color = c.ink2,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentFm) }) {
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile)).background(c.insetBrush()),
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Outlined.Radio, null, tint = c.ink) }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(androidx.compose.ui.res.stringResource(com.xthlove.flymemusic.R.string.discover_fm), style = FlymeType.cardTitle,
+                                        fontWeight = FontWeight.SemiBold, color = c.ink,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text("无限续播", style = FlymeType.caption, color = c.ink2,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
-                }
-                FlymeCard(Modifier.weight(1f), onClick = { vm.navigate(ContentFm) }) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(44.dp).clip(RoundedCornerShape(FlymeTokens.radiusTile)).background(c.insetBrush()),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Outlined.Radio, null, tint = c.ink) }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(androidx.compose.ui.res.stringResource(com.xthlove.flymemusic.R.string.discover_fm), style = FlymeType.cardTitle,
-                                fontWeight = FontWeight.SemiBold, color = c.ink,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(2.dp))
-                            Text("无限续播", style = FlymeType.caption, color = c.ink2,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
                 }
                 item {
                     SectionHeader(
@@ -654,12 +769,20 @@ fun DiscoverPage(vm: AppViewModel) {
                         else -> FlymeCard(Modifier.fillMaxWidth()) {
                             recSongs.forEachIndexed { i, t ->
                                 key("${t.key}:$i") {
-                                    TrackRow(
-                                        track = t, coverUrl = vm.coverOf(t),
-                                        isFavorite = vm.store.isFavorite(t),
-                                        onClick = { vm.player.playClicked(recSongs, t, i) },
-                                        onToggleFavorite = { vm.store.toggleFavorite(t) },
-                                    )
+                                    StaggerEntrance(
+                                        key = "rec:${t.key}",
+                                        index = i,
+                                        intensity = motionIntensity,
+                                        registry = recStaggerRegistry,
+                                    ) {
+                                        TrackRow(
+                                            track = t, coverUrl = vm.coverOf(t),
+                                            isFavorite = vm.store.isFavorite(t),
+                                            rank = i + 1,
+                                            onClick = { vm.player.playClicked(recSongs, t, i) },
+                                            onToggleFavorite = { vm.store.toggleFavorite(t) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -741,14 +864,7 @@ fun DiscoverPage(vm: AppViewModel) {
                 item {
                     Spacer(Modifier.height(FlymeTokens.sectionGap))
                     // 今日电台 / AI 为你开播：心情场景一键开播（真实歌曲池抽队列）
-                    val hour = cal.get(Calendar.HOUR_OF_DAY)
-                    val scene = when (hour) {
-                        in 5..9 -> "清晨元气" to "用一首轻快的歌打开今天"
-                        in 10..13 -> "上午专注" to "不打扰的背景律动"
-                        in 14..17 -> "午后慵懒" to "咖啡和阳光的味道"
-                        in 18..22 -> "夜晚治愈" to "把一天慢慢放下"
-                        else -> "深夜安静" to "陪你到睡意来临"
-                    }
+                    val scene = dayScenes[sceneIndex].label to dayScenes[sceneIndex].line
                     FlymeCard(Modifier.fillMaxWidth(), radius = FlymeTokens.radiusHero.value.toInt()) {
                         Column(Modifier.padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -776,6 +892,14 @@ fun DiscoverPage(vm: AppViewModel) {
                                         Modifier.size(24.dp))
                                 }
                             }
+                            // 小样波形描边：时段场景变化时重描一次
+                            WaveformDrawIn(
+                                key = "radio:${scene.first}",
+                                color = c.accentColor(tint),
+                                intensity = motionIntensity,
+                                modifier = Modifier.fillMaxWidth().height(28.dp)
+                                    .padding(top = 6.dp),
+                            )
                             Spacer(Modifier.height(12.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(listOf("清晨", "专注", "治愈", "运动", "伤感", "睡前")) { mood ->
@@ -841,7 +965,15 @@ fun DiscoverPage(vm: AppViewModel) {
                 else if (recommend.isEmpty() && recommendError != null) item {
                     EmptyCard("推荐暂时没加载出来", "网络恢复后点重试，歌单会回到这里。", "重试") { refreshAll() }
                 } else {
-                    items((recommend + moreRecommend).chunked(2)) { row ->
+                    // 改版第3处：横滑扇形歌单（复用已有扇形组件）
+                    item {
+                        FanDeckPlaylists(
+                            playlists = recommend,
+                            onOpen = { vm.navigate(Screen.PlaylistDetail(it)) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    items((recommend.drop(7) + moreRecommend).chunked(2)) { row ->
                         Row(
                             Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

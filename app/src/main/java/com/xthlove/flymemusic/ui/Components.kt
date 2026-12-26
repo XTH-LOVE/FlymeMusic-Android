@@ -14,7 +14,12 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -855,6 +860,8 @@ fun TrackRow(
     onToggleFavorite: () -> Unit,
     onMore: (() -> Unit)? = null,
     longPressEnabled: Boolean = true,
+    // 榜单大序号（发现页改版第4处）：null 不显示，其余页面不受影响
+    rank: Int? = null,
 ) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
@@ -930,6 +937,20 @@ fun TrackRow(
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (rank != null) {
+            Text(
+                "%02d".format(rank),
+                style = FlymeType.sheetTitle.copy(
+                    fontSize = 22.sp, lineHeight = 24.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = FontWeight.Bold,
+                color = if (rank <= 3) c.emerald else c.ink3,
+                modifier = Modifier.width(36.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            Spacer(Modifier.width(4.dp))
+        }
         CoverImage(coverUrl, track.name, 48, FlymeTokens.radiusCover.value.toInt())
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
@@ -1102,6 +1123,8 @@ fun FlymeChevron(size: Int = 18, color: Color = LocalFlyme.current.ink3) {
 /**
  * 统一开关：全站一档配色——开启为点缀色轨道（全局取色时随封面）+ 白拇指，
  * 关闭为 inset 轨道 + ink3 拇指 + 发丝描边。desc 给读屏报开关名与状态。
+ * 小样 Motion 式液态形变：拇指弹簧滑动、滑动中按速度横拉纵压，
+ * 落位微过冲；强度 0 直接落位。触摸目标保持 48dp 高。
  */
 @Composable
 fun FlymeSwitch(
@@ -1112,21 +1135,51 @@ fun FlymeSwitch(
 ) {
     val c = LocalFlyme.current
     val tint = LocalGlobalTint.current
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        modifier = if (desc != null) {
-            modifier.a11ySwitch(desc, checked)
-        } else modifier.a11ySwitch("开关", checked),
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = c.accentColor(tint),
-            checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = c.ink3,
-            uncheckedTrackColor = c.inset,
-            uncheckedBorderColor = c.hairline,
-        ),
-    )
+    val intensity = rememberFlymeMotionIntensity()
+    val pos = remember { Animatable(if (checked) 1f else 0f) }
+    LaunchedEffect(checked, intensity) {
+        val target = if (checked) 1f else 0f
+        if (intensity <= 0) pos.snapTo(target)
+        else pos.animateTo(target, FlymeMotion.springPress(true))
+    }
+    val trackColor = lerp(c.inset, c.accentColor(tint), pos.value.coerceIn(0f, 1f))
+    val thumbColor = lerp(c.ink3, Color.White, pos.value.coerceIn(0f, 1f))
+    Box(
+        modifier
+            .a11ySwitch(desc ?: "开关", checked)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .size(width = 56.dp, height = 48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(width = 52.dp, height = 32.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .border(1.dp, c.hairline.copy(alpha = 1f - pos.value.coerceIn(0f, 1f)), CircleShape),
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .graphicsLayer {
+                        val travel = 20.dp.toPx()
+                        translationX = 3.dp.toPx() + travel * pos.value
+                        // 液态拉伸：速度越快拇指越横拉纵压
+                        val stretch = (kotlin.math.abs(pos.velocity) * 0.10f)
+                            .coerceAtMost(0.38f) *
+                            FlymeMotion.amplitude(intensity)
+                        scaleX = 1f + stretch
+                        scaleY = 1f - stretch * 0.55f
+                    }
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor)
+                    .shadow(2.dp, CircleShape),
+            )
+        }
+    }
 }
 
 /**
