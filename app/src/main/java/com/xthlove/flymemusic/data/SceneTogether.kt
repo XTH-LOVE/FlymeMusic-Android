@@ -96,6 +96,13 @@ object TogetherHostAuth {
     @Volatile private var ownPubKey: String = ""
     @Volatile private var pinnedPubKey: String = ""
     @Volatile private var pinnedRoomId: String = ""
+    /**
+     * 客人候选房主密钥对：进房时生成、公钥随 Presence 公开（candPub）。
+     * 房主退出转移时旧房主用旧私钥签授权声明指定继任者公钥，
+     * 继任者把候选密钥提升为房主密钥，客人验旧签名后 re-pin。
+     */
+    @Volatile private var candidatePrivateKey: PrivateKey? = null
+    @Volatile private var candidatePubKey: String = ""
 
     /** 建房：生成一次性房主密钥对，返回公钥（Base64）；失败返回空。 */
     fun newHostKeyPair(): String = try {
@@ -172,6 +179,109 @@ object TogetherHostAuth {
     fun clear() {
         hostPrivateKey = null; ownPubKey = ""
         pinnedPubKey = ""; pinnedRoomId = ""
+        candidatePrivateKey = null; candidatePubKey = ""
+    }
+
+    /** 客人进房：生成候选房主密钥对，返回候选公钥（随 Presence 公开）。 */
+    fun newCandidateKeyPair(): String = try {
+        val gen = KeyPairGenerator.getInstance("EC")
+        gen.initialize(ECGenParameterSpec("secp256r1"))
+        val pair = gen.generateKeyPair()
+        candidatePrivateKey = pair.private
+        candidatePubKey = Base64.getEncoder().encodeToString(pair.public.encoded)
+        candidatePubKey
+    } catch (e: Exception) {
+        candidatePrivateKey = null; candidatePubKey = ""
+        ""
+    }
+
+    fun candidatePubKey(): String = candidatePubKey
+
+    /**
+     * 继任者提升：候选密钥变房主密钥并 pin 自己。
+     * 成功返回新房主公钥；无候选密钥返回空（不能接任）。
+     */
+    fun promoteCandidate(roomId: String): String {
+        val priv = candidatePrivateKey ?: return ""
+        if (candidatePubKey.isBlank()) return ""
+        hostPrivateKey = priv
+        ownPubKey = candidatePubKey
+        candidatePrivateKey = null; candidatePubKey = ""
+        pinnedPubKey = ownPubKey; pinnedRoomId = roomId
+        return ownPubKey
+    }
+
+    /** 客人 re-pin 新房主公钥（转移授权验签通过后调用）。 */
+    fun repin(newPubKey: String, roomId: String) {
+        if (newPubKey.isBlank() || roomId.isBlank()) return
+        pinnedPubKey = newPubKey; pinnedRoomId = roomId
+    }
+
+    private fun signText(text: String): String {
+        val key = hostPrivateKey ?: return ""
+        if (ownPubKey.isBlank()) return ""
+        return try {
+            val sig = Signature.getInstance("SHA256withECDSA").apply {
+                initSign(key); update(text.toByteArray(Charsets.UTF_8))
+            }.sign()
+            Base64.getEncoder().encodeToString(sig)
+        } catch (e: Exception) { "" }
+    }
+
+    private fun verifyText(pubB64: String, text: String, sigB64: String): Boolean {
+        if (pubB64.isBlank() || sigB64.isBlank()) return false
+        return try {
+            val pub = KeyFactory.getInstance("EC").generatePublic(
+                X509EncodedKeySpec(Base64.getDecoder().decode(pubB64)))
+            Signature.getInstance("SHA256withECDSA").apply {
+                initVerify(pub); update(text.toByteArray(Charsets.UTF_8))
+            }.verify(Base64.getDecoder().decode(sigB64))
+        } catch (e: Exception) { false }
+    }
+
+    /**
+     * 房主转移授权声明签名：覆盖 房间号|继任者公钥|继任者presenceKey|
+     * 基准seq|时刻。客人用 pin 的旧房主公钥验，验过才 re-pin 新公钥，
+     * 知道口令的人伪造不了（没有旧房主私钥）。
+     */
+    fun signTransfer(
+        roomId: String, newHostPub: String, newHostKey: String,
+        baseSeq: Int, atMs: Long,
+    ): String = signText(
+        "flyme-together-transfer-v1|$roomId|$newHostPub|$newHostKey|$baseSeq|$atMs")
+
+    fun verifyTransfer(
+        roomId: String, newHostPub: String, newHostKey: String,
+        baseSeq: Int, atMs: Long, sigB64: String,
+    ): Boolean {
+        if (abs(System.currentTimeMillis() - atMs) > 10 * 60_000L) return false
+        return verifyText(
+            expectedHostPubKey(),
+            "flyme-together-transfer-v1|$roomId|$newHostPub|$newHostKey|$baseSeq|$atMs",
+            sigB64,
+        )
+    }
+
+    /**
+     * 带载荷的房主事件签名（权限设置/队列归属/踢人）：签名覆盖
+     * 事件名|房间号|时刻|载荷规范串，客人验 pin 公钥后才认。
+     */
+    fun signHostPayload(
+        roomId: String, event: String, atMs: Long, payloadCanonical: String,
+    ): String = signText(
+        "flyme-together-hostpayload-v1|$event|$roomId|$atMs|$payloadCanonical")
+
+    fun verifyHostPayload(
+        roomId: String, event: String, atMs: Long,
+        payloadCanonical: String, sigB64: String,
+    ): Boolean {
+        if (pinnedRoomId.isNotBlank() && pinnedRoomId != roomId) return false
+        if (abs(System.currentTimeMillis() - atMs) > 10 * 60_000L) return false
+        return verifyText(
+            expectedHostPubKey(),
+            "flyme-together-hostpayload-v1|$event|$roomId|$atMs|$payloadCanonical",
+            sigB64,
+        )
     }
 
     /**
@@ -263,6 +373,8 @@ data class SceneTogetherMember(
     val presenceKey: String = "",
     /** 是否本机自己（按 presenceKey 认定，不靠昵称猜）。 */
     val isMe: Boolean = false,
+    /** 客人候选房主公钥（Presence 公开，房主转移指定继任者用）。 */
+    val candPub: String = "",
 )
 
 object SceneTogetherLink {
@@ -816,6 +928,10 @@ data class TogetherChatMsg(
     val id: String = "",
     /** 本机发出消息的送达态：PENDING=断线未发出、重连自动补发；不假发送成功。 */
     val delivery: TogetherDelivery = TogetherDelivery.SENT,
+    /** 语音条：本地音频文件路径（收到后落缓存目录）；空=普通文字/表情。 */
+    val voicePath: String = "",
+    /** 语音条时长毫秒（>0 且 voicePath 非空时页面渲染语音条）。 */
+    val voiceDurMs: Long = 0,
 )
 
 /** 我发出的点歌/加歌申请（客人侧状态：待审批/未送达/被拒可重申请）。 */
@@ -873,6 +989,21 @@ data class TogetherRequest(
  */
 data class TogetherActionResult(val ok: Boolean, val message: String)
 
+/**
+ * 一起听结束小票数据：时长/播了几首/谁点最多/聊了多少。
+ * leave() 时生成并留在 lastSummary，页面退出后弹小票展示。
+ */
+data class TogetherSummary(
+    val roomName: String,
+    val durationMs: Long,
+    val playedCount: Int,
+    val topRequester: String,
+    val topRequestCount: Int,
+    val chatCount: Int,
+    val memberCount: Int,
+    val trackNames: List<String>,
+)
+
 object SceneTogetherSession {
     data class State(
         val room: SceneTogetherRoom? = null,
@@ -912,6 +1043,16 @@ object SceneTogetherSession {
          * 页面必须明说，不能让房主以为口令离线也能用。
          */
         val kvStatus: String = "",
+        /** 客人权限（房主可关）：允许客人直接加歌入队。默认开。 */
+        val allowGuestAdd: Boolean = true,
+        /** 客人权限（房主可关）：允许客人直接切歌。默认关（走申请审批）。 */
+        val allowGuestSkip: Boolean = false,
+        /** 队列归属：trackKey -> 点歌人昵称（房主广播，页面标注谁点的）。 */
+        val queueAttribution: Map<String, String> = emptyMap(),
+        /** 本次一起听已播曲目数（小票统计）。 */
+        val playedCount: Int = 0,
+        /** 时钟偏移校准是否已测得（自建信令 ping 估算；备用信令为 false）。 */
+        val clockCalibrated: Boolean = false,
     ) {
         val isInRoom: Boolean get() = room != null
         val isHost: Boolean get() = role == SceneTogetherRole.HOST
@@ -937,6 +1078,24 @@ object SceneTogetherSession {
     private val seenRequestIds = mutableSetOf<String>()
     /** 曾在实时名单里见过房主（之后消失才判掉线，进房初期不误判）。 */
     @Volatile private var seenHostOnline = false
+    /** 房主掉线起始时刻（选举继任计时；0=房主在线）。 */
+    @Volatile private var hostOfflineSinceMs: Long = 0
+    /** 已处理转移声明的时刻（防重放同一份授权）。 */
+    @Volatile private var lastTransferAtMs: Long = 0
+    /** 小票统计：已播曲目 key 序列与点歌人计数（本机视角）。 */
+    private val playedTrackKeys = mutableListOf<String>()
+    private val playedTrackNames = mutableListOf<String>()
+    private val requesterCounts = mutableMapOf<String, Int>()
+    @Volatile private var lastCountedTrackKey: String = ""
+    /** 漂移微调是否正在占用播放速度（恢复用户速度判定）。 */
+    @Volatile private var driftSpeedActive = false
+    /** 客人自动加歌限频（昵称 -> 上次自动入队时刻）。 */
+    private val lastAutoAddAt = mutableMapOf<String, Long>()
+
+    private val _lastSummary = MutableStateFlow<TogetherSummary?>(null)
+    /** 最近一次结束的一起听小票（页面展示后调 clearSummary）。 */
+    val lastSummary: StateFlow<TogetherSummary?> = _lastSummary
+    fun clearSummary() { _lastSummary.value = null }
 
     /** outbox：断线时未发出的广播（聊天/申请），重连后按序补发。 */
     private data class OutboxItem(
@@ -1030,7 +1189,7 @@ object SceneTogetherSession {
         SceneTogetherShortCode.attachStore(store)
     }
 
-    /** 启动 Supabase 实时通道（失败自动重连，会话层另有 KV/长链接兜底）。 */
+    /** 启动实时信令（自建后端优先、Supabase 备用，失败自动重连，会话层另有 KV/长链接兜底）。 */
     private fun startRealtime(code: String, nickname: String, role: SceneTogetherRole) {
         if (code.isBlank()) return
         TogetherRealtime.start(
@@ -1068,6 +1227,15 @@ object SceneTogetherSession {
                     // 房主回来自动清除。名单本身每次 presence_diff 实时刷新。
                     val hostOffline = cur.role == SceneTogetherRole.GUEST &&
                         !cur.hostLeft && seenHostOnline && !hostOnline
+                    // 房主掉线计时：超过 30 秒没回来且名单里还有客人，
+                    // 按入房先后选举继任者（见 maybeElectSuccessor）
+                    if (hostOffline) {
+                        if (hostOfflineSinceMs == 0L) {
+                            hostOfflineSinceMs = System.currentTimeMillis()
+                        }
+                    } else {
+                        hostOfflineSinceMs = 0
+                    }
                     val newMembers = marked.sortedBy {
                         if (it.role == SceneTogetherRole.HOST) 0 else 1
                     } + local.filter { l ->
@@ -1089,13 +1257,31 @@ object SceneTogetherSession {
                     ) {
                         publishLobbyOnce()
                     }
+                    if (hostOffline) maybeElectSuccessor(marked)
                 }
             },
             onRequestState = {
-                if (_state.value.isHost) _state.value.room else null
+                if (_state.value.isHost) {
+                    // 新成员/重连成员索取状态时，顺带补发权限设置与
+                    // 队列归属（签名事件，客人验签后更新本地展示）
+                    broadcastRoomSettings()
+                    broadcastAttribution()
+                    _state.value.room
+                } else null
             },
             onEvent = { event, payload ->
                 scope.launch { handleRoomEvent(event, payload) }
+            },
+            onKicked = {
+                scope.launch {
+                    // 信令层被踢（自建后端已断开并封禁本房）：退出房间，
+                    // 小票照常生成，状态如实说明
+                    if (_state.value.room != null) {
+                        leave()
+                        _state.value = _state.value.copy(
+                            status = "你已被房主移出房间")
+                    }
+                }
             },
         )
         // 单 collector：重复进房/重连不叠加收集器（旧版每次 start 都新开一个）
@@ -1105,10 +1291,19 @@ object SceneTogetherSession {
                 val cur = _state.value
                 if (cur.room != null) {
                     _state.value = cur.copy(
-                        realtime = rt.connected, realtimeStatus = rt.status)
+                        realtime = rt.connected, realtimeStatus = rt.status,
+                        clockCalibrated = rt.transport == "self" &&
+                            TogetherRealtime.clockOffsetMs != 0L)
                 }
-                // 重连成功：补发断线期间积压的聊天/申请
-                if (rt.connected) flushOutbox()
+                // 重连成功：补发断线期间积压的聊天/申请；
+                // 客人再索取一次房主当前状态，补齐断线期间的进度变化
+                if (rt.connected) {
+                    flushOutbox()
+                    if (_state.value.role == SceneTogetherRole.GUEST &&
+                        !_state.value.hostLeft) {
+                        TogetherRealtime.requestState()
+                    }
+                }
             }
         }
     }
@@ -1145,6 +1340,7 @@ object SceneTogetherSession {
                 ) lastPosMs + (now - lastTickAt) else lastPosMs
                 val seeked = s.current?.key == lastKey && !s.loading &&
                     abs(pos - expectedPos) > 2_500
+                if (s.current?.key != lastKey) countPlayed(s.current)
                 val changed = s.current?.key != lastKey ||
                     s.isPlaying != lastPlaying || queueSig != lastQueueSig ||
                     seeked
@@ -1196,6 +1392,7 @@ object SceneTogetherSession {
         stopLobbyHeartbeat(remove = true) // 上一间公开房的大厅行先撤下
         job?.cancel(); job = null
         seenHostOnline = false
+        resetSessionStats()
         val me = SceneTogetherMember(
             nickname.ifBlank { "房主" }, SceneTogetherRole.HOST,
             System.currentTimeMillis(), "本机（我）", isMe = true)
@@ -1207,6 +1404,8 @@ object SceneTogetherSession {
             status = "房间已创建，把短口令发给朋友",
             silent = _state.value.silent,
             shortCode = room.roomId,
+            allowGuestAdd = storeRef?.getString("togetherAllowGuestAdd", "1") != "0",
+            allowGuestSkip = storeRef?.getString("togetherAllowGuestSkip", "0") == "1",
             isPublicLobby = publicLobby,
             lobbyStatus = if (publicLobby) "正在上大厅…" else "",
         )
@@ -1371,6 +1570,9 @@ object SceneTogetherSession {
         val silent = _state.value.silent
         // pin 房主公钥（验签通过才 pin）；旧版无签名快照加入后不自动跟随广播
         TogetherHostAuth.pinForGuest(room)
+        // 生成候选房主密钥（公钥随 Presence 公开，房主转移时可被指定继任）
+        TogetherHostAuth.newCandidateKeyPair()
+        resetSessionStats()
         stopLobbyHeartbeat(remove = true) // 若上一身份是公开房房主，先撤大厅行
         job?.cancel(); job = null
         seenHostOnline = false
@@ -1522,8 +1724,9 @@ object SceneTogetherSession {
      */
     private fun alignGuestToRoom(player: PlayerController, room: SceneTogetherRoom) {
         val (expIndex, expPos) =
-            SceneTogetherLink.expectedAt(room, System.currentTimeMillis())
+            SceneTogetherLink.expectedAt(room, hostNowMs())
         val target = room.tracks.getOrNull(expIndex) ?: return
+        countPlayed(target)
         val s = player.state.value
         if (s.current?.key != target.key) {
             startGuestSync(player, room)
@@ -1580,7 +1783,7 @@ object SceneTogetherSession {
 
     /** 客人首次对齐（进房/房主切歌）：整队播放到锚点推算位置。 */
     private fun startGuestSync(player: PlayerController, room: SceneTogetherRoom) {
-        val (index, pos) = SceneTogetherLink.expectedAt(room, System.currentTimeMillis())
+        val (index, pos) = SceneTogetherLink.expectedAt(room, hostNowMs())
         player.playQueue(room.tracks, index, startPositionMs = pos)
         if (!room.playing) {
             scope.launch {
@@ -1613,8 +1816,16 @@ object SceneTogetherSession {
                 val curState = _state.value
                 if (curState.role != SceneTogetherRole.GUEST ||
                     curState.room == null || curState.hostLeft
-                ) break
+                ) {
+                    restoreDriftSpeed(player)
+                    break
+                }
                 pollTick++
+                // 房主掉线超 30 秒选举继任（presence 不再变化时靠这里计时触发）
+                if (curState.hostOffline) {
+                    maybeElectSuccessor(curState.members)
+                    if (_state.value.isHost) break
+                }
                 val code = curState.shortCode
                 if (code.isNotBlank() && pollTick % 3 == 0) {
                     val fresh = SceneTogetherShortCode.fetch(code)
@@ -1634,12 +1845,13 @@ object SceneTogetherSession {
                 if (s.loading) continue
                 if (!cur.playing) {
                     // 房主已暂停（广播可能漏掉、KV 已更新）：跟随暂停
+                    restoreDriftSpeed(player)
                     if (s.isPlaying) player.pause()
                     continue
                 }
                 if (!s.isPlaying) continue // 客人自己暂停，不强行拉起
                 val (expIndex, expPos) =
-                    SceneTogetherLink.expectedAt(cur, System.currentTimeMillis())
+                    SceneTogetherLink.expectedAt(cur, hostNowMs())
                 val expTrack = cur.tracks.getOrNull(expIndex) ?: continue
                 // 按曲目 key 判定而非下标：队列有重复曲目/刚对齐顺序时
                 // 下标差不该触发整队重载把进度拉回旧锚点
@@ -1647,14 +1859,21 @@ object SceneTogetherSession {
                 val drift = if (trackMismatch) 0L
                     else player.currentPositionMs() - expPos
                 _state.value = _state.value.copy(lastDriftMs = drift)
+                countPlayed(expTrack)
                 when {
                     trackMismatch -> {
+                        restoreDriftSpeed(player)
                         player.playQueue(cur.tracks, expIndex, startPositionMs = expPos)
                         bump("已切到房主当前歌曲并对齐")
                     }
                     abs(drift) > 1_500 -> {
+                        restoreDriftSpeed(player)
                         player.seekTo(expPos)
                         bump("进度漂移 ${"%.1f".format(drift / 1000.0)} 秒，已校正")
+                    }
+                    else -> {
+                        // 小漂移变速微调追平（目标误差半秒内），不 seek
+                        driftSpeedAdjust(player, drift)
                     }
                 }
             }
@@ -1881,6 +2100,22 @@ object SceneTogetherSession {
                     trackKey = resolvedTrack.key,
                     queueVersion = queueVersion,
                 )
+                if (cur.allowGuestSkip) {
+                    // 房主开了客人切歌：直接切，不进审批队列
+                    val player = playerRef
+                    if (player != null) {
+                        player.playQueue(hostQueueTracks(room), resolvedIndex)
+                        noteAttribution(resolvedTrack.key, nickname)
+                        broadcastRequestResult(
+                            req, approved = true, reason = "approved_track")
+                        if (!cur.silent) {
+                            _state.value = cur.copy(
+                                status = "$nickname 切到了《${resolvedTrack.name}》")
+                        }
+                        scope.launch { delay(600); hostSync(player) }
+                        return
+                    }
+                }
                 val (next, evicted) = mergeOrAddRequest(cur, req)
                 _state.value = next
                 evicted.forEach {
@@ -1892,6 +2127,25 @@ object SceneTogetherSession {
                 // 客人搜歌加歌申请：曲目字段逐项校验+截断，本地歌/空 id 直接丢弃；
                 // 同一人对同一首歌的重复申请合并为一条（结果逐个 reqId 通知）
                 if (!cur.isHost) return
+                if (!cur.allowGuestAdd) {
+                    // 房主关了客人加歌：明确回绝，不进审批队列装没看见
+                    val reqId0 = payload.optString("reqId").take(64)
+                    if (reqId0.isNotBlank()) {
+                        broadcastRequestResult(
+                            TogetherRequest(
+                                nickname = payload.optString("nickname")
+                                    .ifBlank { "成员" }.take(32),
+                                trackIndex = -1,
+                                trackName = payload.optJSONObject("track")
+                                    ?.optString("name")?.take(120) ?: "这首歌",
+                                atMs = System.currentTimeMillis(),
+                                kind = "add", requestId = reqId0,
+                            ),
+                            approved = false, reason = "add_disabled",
+                        )
+                    }
+                    return
+                }
                 val trackObj = payload.optJSONObject("track") ?: return
                 val raw = try { Track.fromJson(trackObj) } catch (e: Exception) { return }
                 if (raw.id.isBlank() || raw.name.isBlank() || raw.source == "local") return
@@ -1925,6 +2179,28 @@ object SceneTogetherSession {
                     queueVersion = payload.optInt("queueVersion", 0)
                         .coerceAtLeast(0),
                 )
+                // 全员可加歌（房主可关）：开着就直接入队+标注点歌人，
+                // 不走审批；同一人 5 秒内只自动入一首防刷队列
+                val player = playerRef
+                val nowMs = System.currentTimeMillis()
+                val lastAuto = lastAutoAddAt[req.nickname] ?: 0
+                if (player != null && nowMs - lastAuto >= 5_000) {
+                    lastAutoAddAt[req.nickname] = nowMs
+                    val already = player.state.value.queue
+                        .any { it.key == track.key }
+                    if (!already) player.enqueue(listOf(track))
+                    noteAttribution(track.key, req.nickname)
+                    broadcastRequestResult(
+                        req, approved = true,
+                        reason = if (already) "already_in_queue"
+                            else "approved_add")
+                    if (!cur.silent) {
+                        _state.value = _state.value.copy(
+                            status = "${req.nickname} 加了《${track.name}》到队列")
+                    }
+                    scope.launch { delay(300); hostSync(player) }
+                    return
+                }
                 val (next, evicted) = mergeOrAddRequest(cur, req)
                 _state.value = next
                 evicted.forEach {
@@ -1957,6 +2233,7 @@ object SceneTogetherSession {
                         "申请《$name》时待审批的太多了，这条被挤掉了，" +
                             "可以重新申请"
                     "add_failed" -> "《$name》没能加入队列，可以重新申请"
+                    "add_disabled" -> "房主关了客人加歌，这次没加上"
                     "rejected" -> "房主未通过《$name》，可以重新申请"
                     else -> if (approved) {
                         if (kind == "add") "房主已通过《$name》，已加入队列"
@@ -1979,6 +2256,90 @@ object SceneTogetherSession {
                     },
                     status = if (cur.silent) cur.status else text,
                 ))
+            }
+            "room_settings" -> {
+                if (cur.isHost) return
+                val room = cur.room ?: return
+                val allowAdd = payload.optBoolean("allowGuestAdd", true)
+                val allowSkip = payload.optBoolean("allowGuestSkip", false)
+                val at = payload.optLong("at", 0)
+                if (!TogetherHostAuth.verifyHostPayload(
+                        room.roomId, "room_settings", at,
+                        settingsCanonical(allowAdd, allowSkip),
+                        payload.optString("sig"))
+                ) return
+                _state.value = cur.copy(
+                    allowGuestAdd = allowAdd, allowGuestSkip = allowSkip)
+            }
+            "queue_attribution" -> {
+                if (cur.isHost) return
+                val room = cur.room ?: return
+                val mapObj = payload.optJSONObject("map") ?: return
+                val map = mutableMapOf<String, String>()
+                val keys = mapObj.keys()
+                while (keys.hasNext() && map.size < 100) {
+                    val k = keys.next()
+                    map[k.take(160)] = mapObj.optString(k).take(32)
+                }
+                val at = payload.optLong("at", 0)
+                if (!TogetherHostAuth.verifyHostPayload(
+                        room.roomId, "queue_attribution", at,
+                        attributionCanonical(map), payload.optString("sig"))
+                ) return
+                // 点歌人计数同步（小票「谁点最多」客人视角也准）
+                requesterCounts.clear()
+                map.values.forEach {
+                    requesterCounts[it] = (requesterCounts[it] ?: 0) + 1
+                }
+                _state.value = cur.copy(queueAttribution = map)
+            }
+            "host_transfer" -> handleHostTransfer(payload)
+            "kick" -> {
+                if (cur.isHost) return
+                val room = cur.room ?: return
+                val key = payload.optString("key")
+                val nick = payload.optString("nickname")
+                val at = payload.optLong("at", 0)
+                if (!TogetherHostAuth.verifyHostPayload(
+                        room.roomId, "kick", at,
+                        "key=$key;nick=$nick", payload.optString("sig"))
+                ) return
+                val mine = key == TogetherRealtime.ownPresenceKey ||
+                    (key.isBlank() && nick == cur.myNickname)
+                if (!mine) return
+                leave()
+                _state.value = _state.value.copy(
+                    status = "你已被房主移出房间")
+            }
+            "voice" -> {
+                // 语音条（非实时连麦）：Base64 音频落缓存，点按播放
+                val msgId = payload.optString("msgId").take(64)
+                if (msgId.isNotBlank() && !seenChatIds.add(msgId)) return
+                if (seenChatIds.size > 300) seenChatIds.clear()
+                val durMs = payload.optLong("durMs", 0)
+                val b64 = payload.optString("audioB64")
+                if (durMs !in 1..60_000 || b64.isBlank() ||
+                    b64.length > 500_000) return
+                val ctx = storeRef?.appContext ?: return
+                val bytes = try {
+                    android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                } catch (e: Exception) { return }
+                if (bytes.isEmpty() || bytes.size > 360_000) return
+                val dir = java.io.File(ctx.cacheDir, "together-voice")
+                    .apply { mkdirs() }
+                val file = java.io.File(
+                    dir, "v-${msgId.ifBlank { System.currentTimeMillis().toString() }}.m4a")
+                try { file.writeBytes(bytes) } catch (e: Exception) { return }
+                val msg = TogetherChatMsg(
+                    nickname = payload.optString("nickname")
+                        .ifBlank { "成员" }.take(32),
+                    text = "[语音]",
+                    atMs = payload.optLong("at", System.currentTimeMillis()),
+                    id = msgId,
+                    voicePath = file.absolutePath, voiceDurMs = durMs,
+                )
+                _state.value = bumpUnread(
+                    cur.copy(chat = (cur.chat + msg).takeLast(100)))
             }
         }
     }
@@ -2070,8 +2431,11 @@ object SceneTogetherSession {
             trackKey = track.key, queueVersion = room.syncSeq,
         )).takeLast(20)
         myRequestIds.retainAll(nextMine.map { it.requestId }.toSet())
-        val msg = if (sent) "已向房主点歌《${track.name}》"
-            else "当前断线，点歌未送达，重连后自动补发"
+        val msg = when {
+            !sent -> "当前断线，点歌未送达，重连后自动补发"
+            cur.allowGuestSkip -> "正在切到《${track.name}》"
+            else -> "已向房主点歌《${track.name}》"
+        }
         _state.value = cur.copy(
             myRequests = nextMine,
             status = if (cur.silent) cur.status else msg,
@@ -2225,6 +2589,7 @@ object SceneTogetherSession {
             if (!already) player.enqueue(listOf(track))
             val inQueueNow = player.state.value.queue
                 .any { it.key == track.key }
+            if (inQueueNow) noteAttribution(track.key, live.nickname)
             _state.value = cur.copy(
                 requests = cur.requests - live,
                 status = if (cur.silent) cur.status else when {
@@ -2304,6 +2669,7 @@ object SceneTogetherSession {
             )
         }
         val target = targetQueue[targetIndex]
+        noteAttribution(target.key, live.nickname)
         player.playQueue(targetQueue, targetIndex)
         // playQueue 同步落定当前曲目；校验播的确实是申请的那首
         if (player.state.value.current?.key != target.key) {
@@ -2382,6 +2748,380 @@ object SceneTogetherSession {
         _state.value = _state.value.copy(silent = silent)
     }
 
+    // ---------- 小票统计 ----------
+    private fun resetSessionStats() {
+        playedTrackKeys.clear(); playedTrackNames.clear()
+        requesterCounts.clear(); lastCountedTrackKey = ""
+        hostOfflineSinceMs = 0; driftSpeedActive = false
+        lastAutoAddAt.clear()
+    }
+
+    /** 记录正在播的曲目（切歌时计数，小票用；同曲重复校正不重复计）。 */
+    private fun countPlayed(track: Track?) {
+        if (track == null || track.key == lastCountedTrackKey) return
+        lastCountedTrackKey = track.key
+        playedTrackKeys += track.key
+        playedTrackNames += track.name
+        val cur = _state.value
+        if (cur.room != null) {
+            _state.value = cur.copy(playedCount = playedTrackKeys.size)
+        }
+    }
+
+    private fun buildSummary(cur: State): TogetherSummary? {
+        val room = cur.room ?: return null
+        val top = requesterCounts.maxByOrNull { it.value }
+        return TogetherSummary(
+            roomName = room.roomName.ifBlank { "一起听房间" },
+            durationMs = (System.currentTimeMillis() - cur.joinedAtMs)
+                .coerceAtLeast(0),
+            playedCount = playedTrackKeys.size,
+            topRequester = top?.key ?: "",
+            topRequestCount = top?.value ?: 0,
+            chatCount = cur.chat.count { !it.text.startsWith("房主") },
+            memberCount = cur.members.size,
+            trackNames = playedTrackNames.toList(),
+        )
+    }
+
+    // ---------- 时钟校准 ----------
+    /**
+     * 把本机墙钟换算成房主墙钟：锚点 anchorAtMs 是房主墙钟，
+     * 客人推算进度前先加 (房主偏移-本机偏移)。偏移由自建信令
+     * ping/pong 估算（相对同一服务器），备用信令时两者为 0 不校准。
+     */
+    private fun hostNowMs(): Long = System.currentTimeMillis() +
+        (TogetherRealtime.hostClockOffsetMs - TogetherRealtime.clockOffsetMs)
+            .coerceIn(-600_000, 600_000)
+
+    // ---------- 权限设置与队列归属（房主签名广播） ----------
+    private fun settingsCanonical(allowAdd: Boolean, allowSkip: Boolean): String =
+        "add=${if (allowAdd) 1 else 0};skip=${if (allowSkip) 1 else 0}"
+
+    private fun broadcastRoomSettings() {
+        val cur = _state.value
+        val room = cur.room ?: return
+        if (!cur.isHost) return
+        val at = System.currentTimeMillis()
+        val sig = TogetherHostAuth.signHostPayload(
+            room.roomId, "room_settings", at,
+            settingsCanonical(cur.allowGuestAdd, cur.allowGuestSkip))
+        if (sig.isBlank()) return
+        broadcastOrQueue("room_settings", org.json.JSONObject().apply {
+            put("v", 1); put("at", at); put("sig", sig)
+            put("allowGuestAdd", cur.allowGuestAdd)
+            put("allowGuestSkip", cur.allowGuestSkip)
+        })
+    }
+
+    /** 房主改客人权限：立即生效、记 Store 下次建房沿用、签名广播全员。 */
+    fun setGuestPermissions(allowAdd: Boolean, allowSkip: Boolean) {
+        val cur = _state.value
+        if (!cur.isHost || cur.room == null) return
+        storeRef?.putString("togetherAllowGuestAdd", if (allowAdd) "1" else "0")
+        storeRef?.putString("togetherAllowGuestSkip", if (allowSkip) "1" else "0")
+        _state.value = cur.copy(
+            allowGuestAdd = allowAdd, allowGuestSkip = allowSkip,
+            status = if (cur.silent) cur.status else
+                "客人权限已更新：加歌${if (allowAdd) "开" else "关"}、" +
+                    "切歌${if (allowSkip) "开" else "关"}",
+        )
+        broadcastRoomSettings()
+    }
+
+    private fun attributionCanonical(map: Map<String, String>): String =
+        map.entries.sortedBy { it.key }
+            .joinToString(";") { "${it.key}=${it.value}" }
+
+    private fun broadcastAttribution() {
+        val cur = _state.value
+        val room = cur.room ?: return
+        if (!cur.isHost || cur.queueAttribution.isEmpty()) return
+        val at = System.currentTimeMillis()
+        val sig = TogetherHostAuth.signHostPayload(
+            room.roomId, "queue_attribution", at,
+            attributionCanonical(cur.queueAttribution))
+        if (sig.isBlank()) return
+        broadcastOrQueue("queue_attribution", org.json.JSONObject().apply {
+            put("v", 1); put("at", at); put("sig", sig)
+            put("map", org.json.JSONObject(cur.queueAttribution))
+        })
+    }
+
+    /** 记一首歌是谁点的（房主本地 + 广播全员标注）。 */
+    private fun noteAttribution(trackKey: String, nickname: String) {
+        if (trackKey.isBlank() || nickname.isBlank()) return
+        val cur = _state.value
+        if (cur.queueAttribution[trackKey] == nickname) return
+        _state.value = cur.copy(
+            queueAttribution = cur.queueAttribution + (trackKey to nickname))
+        requesterCounts[nickname] = (requesterCounts[nickname] ?: 0) + 1
+        broadcastAttribution()
+    }
+
+    // ---------- 踢人 ----------
+    /**
+     * 房主踢人：签名 kick 事件（诚实客户端验签后退出）+ 自建信令
+     * 服务端断开封禁双保险。返回人话结果，不假成功。
+     */
+    fun kickMember(member: SceneTogetherMember): TogetherActionResult {
+        val cur = _state.value
+        val room = cur.room
+            ?: return TogetherActionResult(false, "不在房间里")
+        if (!cur.isHost) return TogetherActionResult(false, "只有房主能踢人")
+        if (member.isMe) return TogetherActionResult(false, "不能踢自己")
+        val at = System.currentTimeMillis()
+        val canonical = "key=${member.presenceKey};nick=${member.nickname}"
+        val sig = TogetherHostAuth.signHostPayload(
+            room.roomId, "kick", at, canonical)
+        val sentEvent = broadcastOrQueue("kick", org.json.JSONObject().apply {
+            put("v", 1); put("at", at); put("sig", sig)
+            put("key", member.presenceKey); put("nickname", member.nickname)
+        })
+        val sentSignal = member.presenceKey.isNotBlank() &&
+            TogetherRealtime.kickMember(member.presenceKey)
+        _state.value = cur.copy(
+            members = cur.members.filter {
+                it.presenceKey != member.presenceKey ||
+                    it.nickname != member.nickname
+            },
+            status = if (cur.silent) cur.status
+                else "已将 ${member.nickname} 移出房间",
+        )
+        return TogetherActionResult(
+            sentEvent || sentSignal,
+            if (sentEvent || sentSignal) "已将 ${member.nickname} 移出房间"
+            else "当前断线，踢人指令没发出去，重连后再试",
+        )
+    }
+
+    // ---------- 房主转移 ----------
+    /**
+     * 房主主动退出时先转移：挑入房最早、带候选公钥的客人，
+     * 用旧房主私钥签授权声明广播。成功返回 true（客人端继任，
+     * 房间不散）；没有合格继任者返回 false，调用方走 host_left 结束。
+     */
+    private fun tryTransferHost(): Boolean {
+        val cur = _state.value
+        val room = cur.room ?: return false
+        if (!cur.isHost) return false
+        val successor = cur.members
+            .filter {
+                !it.isMe && it.role == SceneTogetherRole.GUEST &&
+                    it.candPub.isNotBlank() && it.presenceKey.isNotBlank() &&
+                    it.origin == "实时在线"
+            }
+            .minByOrNull { it.joinedAtMs } ?: return false
+        val at = System.currentTimeMillis()
+        val sig = TogetherHostAuth.signTransfer(
+            room.roomId, successor.candPub, successor.presenceKey,
+            room.syncSeq, at)
+        if (sig.isBlank()) return false
+        return TogetherRealtime.broadcastEvent(
+            "host_transfer", org.json.JSONObject().apply {
+                put("v", 1); put("at", at); put("sig", sig)
+                put("newHostKey", successor.presenceKey)
+                put("newHostPub", successor.candPub)
+                put("newHostName", successor.nickname)
+                put("baseSeq", room.syncSeq)
+                put("verified", true)
+            })
+    }
+
+    /**
+     * 继任者接任：提升候选密钥为房主密钥、以当前播放状态生成
+     * seq 连续的新快照广播、Presence 亮新房主身份、启动房主监听。
+     */
+    private fun becomeHost(verified: Boolean) {
+        val cur = _state.value
+        val room = cur.room ?: return
+        val player = playerRef ?: return
+        val newPub = TogetherHostAuth.promoteCandidate(room.roomId)
+        if (newPub.isBlank()) return
+        job?.cancel(); job = null // 停客人漂移循环
+        restoreDriftSpeed(player)
+        seenHostOnline = true
+        hostOfflineSinceMs = 0
+        _state.value = cur.copy(
+            role = SceneTogetherRole.HOST,
+            hostLeft = false, hostOffline = false,
+            members = cur.members.map {
+                when {
+                    it.isMe -> it.copy(role = SceneTogetherRole.HOST)
+                    it.role == SceneTogetherRole.HOST ->
+                        it.copy(role = SceneTogetherRole.GUEST, origin = "已离开")
+                    else -> it
+                }
+            },
+            status = if (verified)
+                "原房主已退出，你已接任房主，房间继续"
+            else
+                "房主掉线超过 30 秒，你已接任房主（未经原房主签名确认），房间继续",
+        )
+        TogetherRealtime.updatePresence(cur.myNickname, SceneTogetherRole.HOST)
+        // 以当前播放状态发新快照（seq 在旧 seq 上 +1，客人单调校验通过）
+        hostSync(player)
+        startHostWatch(player)
+        broadcastRoomSettings()
+        broadcastAttribution()
+    }
+
+    /** 客人收到转移声明：验旧房主签名后 re-pin；我是继任者则接任。 */
+    private fun handleHostTransfer(payload: org.json.JSONObject) {
+        val cur = _state.value
+        val room = cur.room ?: return
+        if (cur.isHost) return
+        val at = payload.optLong("at", 0)
+        if (at <= lastTransferAtMs) return // 重放旧声明不认
+        val newHostPub = payload.optString("newHostPub")
+        val newHostKey = payload.optString("newHostKey")
+        val baseSeq = payload.optInt("baseSeq", 0)
+        val verified = payload.optBoolean("verified", false)
+        if (newHostPub.isBlank() || newHostKey.isBlank()) return
+        if (verified) {
+            val sig = payload.optString("sig")
+            if (!TogetherHostAuth.verifyTransfer(
+                    room.roomId, newHostPub, newHostKey, baseSeq, at, sig)
+            ) return // 签名不过：伪造转移，忽略
+        } else {
+            // 未签名选举声明：只在房主确实已从名单消失时才认，
+            // 且声明者必须是名单里入房最早的客人（诚实客户端同算一人）
+            val hostPresent = cur.members.any {
+                it.role == SceneTogetherRole.HOST && it.origin == "实时在线"
+            }
+            if (hostPresent) return
+            val earliest = cur.members
+                .filter {
+                    it.role == SceneTogetherRole.GUEST &&
+                        it.origin == "实时在线" &&
+                        it.presenceKey.isNotBlank()
+                }
+                .minByOrNull { it.joinedAtMs } ?: return
+            if (earliest.presenceKey != newHostKey) return
+        }
+        lastTransferAtMs = at
+        val iAmSuccessor = newHostKey == TogetherRealtime.ownPresenceKey
+        if (iAmSuccessor) {
+            becomeHost(verified)
+            return
+        }
+        TogetherHostAuth.repin(newHostPub, room.roomId)
+        seenHostOnline = false
+        hostOfflineSinceMs = 0
+        val name = payload.optString("newHostName").ifBlank { "新房主" }
+        _state.value = cur.copy(
+            hostLeft = false, hostOffline = false,
+            status = if (cur.silent) cur.status else
+                "房主已转移给 $name，继续同步" +
+                    if (verified) "" else "（原房主掉线选举，未经签名确认）",
+        )
+        // 向新房主索取当前状态补齐
+        TogetherRealtime.requestState()
+    }
+
+    /**
+     * 房主掉线选举：房主从名单消失超 30 秒、我是入房最早的客人
+     * 且带候选公钥时，自荐接任并广播未签名声明（文案如实标注
+     * 未经原房主签名确认）。房主回来（名单再现 HOST）则不触发。
+     */
+    private fun maybeElectSuccessor(online: List<SceneTogetherMember>) {
+        val cur = _state.value
+        if (cur.isHost || cur.hostLeft || cur.room == null) return
+        if (hostOfflineSinceMs == 0L) return
+        if (System.currentTimeMillis() - hostOfflineSinceMs < 30_000) return
+        val guests = online.filter {
+            it.role == SceneTogetherRole.GUEST && it.presenceKey.isNotBlank()
+        }
+        val earliest = guests.minByOrNull { it.joinedAtMs } ?: return
+        if (earliest.presenceKey != TogetherRealtime.ownPresenceKey) return
+        if (TogetherHostAuth.candidatePubKey().isBlank()) return
+        val at = System.currentTimeMillis()
+        lastTransferAtMs = at
+        TogetherRealtime.broadcastEvent(
+            "host_transfer", org.json.JSONObject().apply {
+                put("v", 1); put("at", at); put("sig", "")
+                put("newHostKey", TogetherRealtime.ownPresenceKey)
+                put("newHostPub", TogetherHostAuth.candidatePubKey())
+                put("newHostName", cur.myNickname)
+                put("baseSeq", cur.lastSyncSeq)
+                put("verified", false)
+            })
+        becomeHost(verified = false)
+    }
+
+    // ---------- 漂移微调 ----------
+    private fun restoreDriftSpeed(player: PlayerController) {
+        if (!driftSpeedActive) return
+        driftSpeedActive = false
+        player.setSpeedTransient(storeRef?.playbackSpeed ?: 1f)
+    }
+
+    /**
+     * 小漂移变速微调：0.35~1.5 秒漂移按比例调速（±10% 封顶）
+     * 慢慢追平，不 seek 不卡顿；回到 0.35 秒内恢复用户速度。
+     * 大漂移由调用方 seek。返回是否已处理（处理了就不用 seek）。
+     */
+    private fun driftSpeedAdjust(player: PlayerController, driftMs: Long): Boolean {
+        val base = storeRef?.playbackSpeed ?: 1f
+        val absDrift = abs(driftMs)
+        if (absDrift <= 350) {
+            restoreDriftSpeed(player)
+            return true
+        }
+        if (absDrift > 1_500) {
+            restoreDriftSpeed(player)
+            return false
+        }
+        val factor = (1.0 - driftMs / 10_000.0).coerceIn(0.90, 1.10)
+        player.setSpeedTransient((base * factor).toFloat())
+        driftSpeedActive = true
+        return true
+    }
+
+    // ---------- 语音条 ----------
+    /**
+     * 发语音条：音频文件（AAC/m4a，≤60 秒）Base64 随事件广播，
+     * 不是实时连麦——对方收到后点按播放。文件过大/读失败如实返回。
+     */
+    fun sendVoice(file: java.io.File, durMs: Long): TogetherActionResult {
+        val cur = _state.value
+        if (cur.room == null) {
+            return TogetherActionResult(false, "不在房间里，没法发语音")
+        }
+        if (durMs <= 0 || durMs > 60_000) {
+            return TogetherActionResult(false, "语音条最长 60 秒")
+        }
+        val bytes = try { file.readBytes() } catch (e: Exception) { null }
+            ?: return TogetherActionResult(false, "语音文件读不了，没发出去")
+        if (bytes.isEmpty() || bytes.size > 360_000) {
+            return TogetherActionResult(
+                false, "语音太长了（文件过大），录短一点再发")
+        }
+        val msgId = "v${System.currentTimeMillis()}-${(1000..9999).random()}"
+        seenChatIds.add(msgId)
+        val b64 = android.util.Base64.encodeToString(
+            bytes, android.util.Base64.NO_WRAP)
+        val sent = broadcastOrQueue("voice", org.json.JSONObject().apply {
+            put("nickname", cur.myNickname)
+            put("at", System.currentTimeMillis()); put("msgId", msgId)
+            put("durMs", durMs); put("audioB64", b64)
+        }, chatId = msgId)
+        val msg = TogetherChatMsg(
+            cur.myNickname, "[语音]", System.currentTimeMillis(), mine = true,
+            id = msgId,
+            delivery = if (sent) TogetherDelivery.SENT
+                else TogetherDelivery.PENDING,
+            voicePath = file.absolutePath, voiceDurMs = durMs,
+        )
+        _state.value = cur.copy(
+            chat = (cur.chat + msg).takeLast(100),
+            status = if (sent || cur.silent) cur.status
+                else "当前断线，语音未送达，重连后自动补发",
+        )
+        return TogetherActionResult(
+            true, if (sent) "语音已发送" else "当前断线，语音重连后自动补发")
+    }
+
     /**
      * 退出房间：房主先广播签名 host_left 让客人进明确结束态
      * （不是默默消失、客人还对着旧锚点校正），再停通道清状态；
@@ -2390,7 +3130,15 @@ object SceneTogetherSession {
      */
     fun leave() {
         val cur = _state.value
+        // 结束小票先生成（退出后页面展示）
+        buildSummary(cur)?.let { _lastSummary.value = it }
+        playerRef?.let { restoreDriftSpeed(it) }
         if (cur.isHost && cur.room != null) {
+            // 先尝试转移房主给最早入房的客人（房间不散）；
+            // 没有合格继任者才广播 host_left 结束房间
+            if (tryTransferHost()) {
+                // 转移声明已广播，跳过 host_left 直接清理本机
+            } else {
             val at = System.currentTimeMillis()
             val sig = TogetherHostAuth.signHostEvent(
                 cur.room.roomId, "host_left", at)
@@ -2402,6 +3150,7 @@ object SceneTogetherSession {
                         put("nickname", cur.myNickname)
                     },
                 )
+            }
             }
         }
         job?.cancel(); job = null

@@ -715,6 +715,7 @@ object PlaylistIO {
         "gdApiBase" to "解析接口地址",
         "goMusicBaseUrl" to "自有音乐服务器地址",
         "goMusicToken" to "自有服务器令牌",
+        "togetherSelfUrl" to "一起听自建信令地址",
         "supabaseTogetherUrl" to "一起听服务地址",
         "supabaseTogetherKey" to "一起听密钥",
         // 账号同步开关/记录不随备份迁移（会话本身加密存本机，不进备份）
