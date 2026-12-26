@@ -201,13 +201,20 @@ fun UnifiedShareSheet(
             ) {
                 val bmp = preview
                 if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "${content.kind.label}预览：${content.title}",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.heightIn(max = 420.dp)
-                            .clip(RoundedCornerShape(FlymeTokens.radiusInner)),
-                    )
+                    // 小样 Konva 式：海报预览可拖拽跟手、松手
+                    // 弹簧回位，点按粒子绽放；不改变分享图本身
+                    DragSpringBackBox(
+                        intensity = rememberFlymeMotionIntensity(),
+                        particleColor = c.accentColor(LocalGlobalTint.current),
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "${content.kind.label}预览：${content.title}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.heightIn(max = 420.dp)
+                                .clip(RoundedCornerShape(FlymeTokens.radiusInner)),
+                        )
+                    }
                 } else {
                     Text(
                         "分享图生成中…", style = FlymeType.caption,
