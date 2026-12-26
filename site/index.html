@@ -487,6 +487,7 @@ h2{letter-spacing:-.032em}
 .dl-icon{width:104px;height:104px;border-radius:28px;box-shadow:0 30px 60px rgba(0,0,0,.5);margin-bottom:30px}
 .dl .lede{color:#A7A7B0}
 .dl .btn{background:#F5F5F7;color:var(--ink);box-shadow:0 16px 38px rgba(0,0,0,.45)}
+.dl .btn.alt{background:transparent;color:#F5F5F7;border:1.5px solid rgba(255,255,255,.38);box-shadow:none}
 .dl-actions{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:34px}
 .dl .textlink{color:#F5F5F7}
 .spec-card{background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.12);border-radius:32px;padding:10px 28px;
@@ -979,13 +980,15 @@ footer{padding:72px 0 48px}
         <p class="release-notes"><b>本版更新：</b><span id="releaseNotes">0.4.2 一起听大更新：信令迁到自建后端，优先自建、连不上自动回落备用信令；播放页一键建房、二维码与链接邀请、双头像同步状态；时钟校准防漂移、断线重连补齐、房主退出自动转移；队列标注谁点的歌、全员可加歌、表情喷洒、长按语音条、房主踢人与权限开关、结束听歌小票。另含发现页改版（时段场景入口、大封面主推、横滑扇形歌单、榜单大序号）与多处新动效。注意：一起听双方都要更新到 0.4.2，新旧版本互相看不见。</span></p>
         <div class="dl-actions">
           <a class="btn" id="dlApkBtn" href="/downloads/FlymeMusic-0.4.2-release.apk">下载 <span data-release-version>0.4.2</span> APK</a>
+          <a class="btn alt" id="dlMirror1" href="https://gh-proxy.com/https://github.com/XTH-LOVE/FlymeMusic-Android/releases/download/v0.4.2/FlymeMusic-0.4.2-release.apk">镜像下载 1</a>
+          <a class="btn alt" id="dlMirror2" href="https://ghproxy.net/https://github.com/XTH-LOVE/FlymeMusic-Android/releases/download/v0.4.2/FlymeMusic-0.4.2-release.apk">镜像下载 2</a>
           <a class="textlink" href="https://github.com/XTH-LOVE/FlymeMusic-Android" target="_blank" rel="noopener">GitHub <span class="arr">›</span></a>
         </div>
       </div>
       <dl class="spec-card reveal zoom d1">
         <div class="spec-row"><dt>最新版本</dt><dd><span data-release-version>0.4.2</span> · Release</dd></div>
         <div class="spec-row"><dt>安装包大小</dt><dd id="apkSize">约 24.8 MiB</dd></div>
-        <div class="spec-row"><dt>SHA-256</dt><dd id="apkSha" style="word-break:break-all;font-size:12px">43981ef2c2f8c9823ee3ca179384e875137124661b7db1c3f19d5d3a8f6acabd</dd></div>
+        <div class="spec-row"><dt>SHA-256</dt><dd id="apkSha" style="word-break:break-all;font-size:12px">5fb141c6241d308cc9ac241eef5763a767f45e10f129d992a44ef08e056edfad</dd></div>
         <div class="spec-row"><dt>系统要求</dt><dd>Android 8.0 及以上</dd></div>
         <div class="spec-row"><dt>处理器架构</dt><dd>arm64-v8a</dd></div>
         <div class="spec-row"><dt>签名</dt><dd>正式签名</dd></div>
@@ -1544,6 +1547,25 @@ if("IntersectionObserver" in window){
         var btn=document.getElementById("dlApkBtn");
         if(btn)btn.href=u.href;
       }
+    }catch(e){}
+    /* 镜像链接跟随最新版：从 downloads 里认两家镜像域名，
+       没有就用 GitHub 直链现拼；同样只接受 https + .apk 结尾 */
+    try{
+      var list=Array.isArray(v.downloads)?v.downloads:[];
+      var gh=list.filter(function(s){
+        try{var x=new URL(String(s));return x.hostname==="github.com"&&/\.apk$/i.test(x.pathname);}
+        catch(e){return false;}
+      })[0];
+      [["dlMirror1","gh-proxy.com"],["dlMirror2","ghproxy.net"]].forEach(function(pair){
+        var el=document.getElementById(pair[0]);
+        if(!el)return;
+        var hit=list.filter(function(s){
+          try{var x=new URL(String(s));return x.hostname===pair[1]&&/\.apk$/i.test(x.pathname);}
+          catch(e){return false;}
+        })[0];
+        var href=hit||(gh?"https://"+pair[1]+"/"+gh:null);
+        if(href)el.href=href;
+      });
     }catch(e){}
     var sha=String(v.sha256||"").toLowerCase();
     if(/^[0-9a-f]{64}$/.test(sha)){

@@ -5,7 +5,8 @@
 //                        无 manifest 时仅当静态 version.json 与最新
 //                        tag 一致才用它，否则 503——不从发布说明正文
 //                        正则猜 versionCode，猜错会让自更新误判
-// - /downloads/<文件>.apk  Cloudflare 直连代理：从 GitHub Release 资产流式转发，支持断点续传 Range
+// - /downloads/<文件>.apk  Cloudflare 转发 GitHub Release 资产，完整 GET 落边缘缓存
+//                        （X-Flyme-Cache: HIT/MISS），Range 优先从缓存切分，支持断点续传
 // - /api/together        一起听短口令：POST 存房间快照返回 6 位口令，GET ?code= 取快照
 //                        需在 Pages 项目绑定 KV 命名空间 TOGETHER_KV（24 小时过期）
 //                        首次发布某口令返回一次性写令牌 writeToken，覆盖同一口令
@@ -373,7 +374,7 @@ async function shareApi(request, env, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
 
@@ -560,6 +561,10 @@ export default {
             pageUrl: `${SITE}/`,
             downloads: [
               `${SITE}/downloads/${asset.name}`,
+              // 国内镜像（第三方转发 GitHub Release 资产，哪个快用哪个；
+              // 2026-12-26 实测两家 Range 206 可用）
+              `https://gh-proxy.com/${asset.browser_download_url}`,
+              `https://ghproxy.net/${asset.browser_download_url}`,
               asset.browser_download_url,
             ],
           });
@@ -569,31 +574,92 @@ export default {
     }
 
     // /downloads/<资产名>：APK 安装包 + 宣传片 promo.mp4 / promo-poster.jpg
-    // 都作为 GitHub Release 资产，经 Cloudflare 直连转发（支持 Range 断点/拖动）
+    // 都作为 GitHub Release 资产，经 Cloudflare 转发（支持 Range 断点/拖动）。
+    // 完整 GET 走边缘缓存（caches.default，按节点 colo 分布）：首个下载
+    // 回源 GitHub 并落缓存，之后同节点直接命中，不再每次回源；
+    // Range 请求优先从缓存切分，缓存没有才回源透传。404 绝不缓存。
     if (url.pathname.startsWith("/downloads/") &&
         /\.(apk|mp4|jpg)$/.test(url.pathname)) {
       const name = decodeURIComponent(url.pathname.slice("/downloads/".length));
+      const range = request.headers.get("Range");
+      // 缓存 key 规范化：只认站点 + 资产名，不带查询串
+      const cacheKey = new Request(`${SITE}/downloads/${encodeURIComponent(name)}`);
+      const decorate = (headers) => {
+        if (name.endsWith(".apk")) {
+          headers.set("Content-Type", "application/vnd.android.package-archive");
+          headers.set("Content-Disposition", `attachment; filename="${name}"`);
+        } else if (name.endsWith(".mp4")) {
+          headers.set("Content-Type", "video/mp4");
+          headers.delete("Content-Disposition");
+        } else {
+          headers.set("Content-Type", "image/jpeg");
+          headers.delete("Content-Disposition");
+        }
+        headers.set("Cache-Control", "public, max-age=86400");
+        headers.set("Accept-Ranges", "bytes");
+        return headers;
+      };
       try {
+        if (request.method === "GET") {
+          const cached = await caches.default.match(cacheKey);
+          if (cached && cached.status === 200) {
+            if (!range) {
+              const out = decorate(new Headers(cached.headers));
+              out.set("X-Flyme-Cache", "HIT");
+              return new Response(cached.body, { status: 200, headers: out });
+            }
+            // Range：从缓存完整响应切分（单段 bytes=a-b / a- / -n），
+            // 多段或解析不了落到回源透传，不弄坏断点续传
+            const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+            if (m && (m[1] !== "" || m[2] !== "")) {
+              const buf = await cached.arrayBuffer();
+              const total = buf.byteLength;
+              let start, end;
+              if (m[1] === "") {
+                const n = parseInt(m[2], 10);
+                start = Math.max(0, total - n);
+                end = total - 1;
+              } else {
+                start = parseInt(m[1], 10);
+                end = m[2] === "" ? total - 1 : Math.min(parseInt(m[2], 10), total - 1);
+              }
+              if (start < total && start <= end) {
+                const out = decorate(new Headers(cached.headers));
+                out.set("Content-Range", `bytes ${start}-${end}/${total}`);
+                out.set("Content-Length", String(end - start + 1));
+                out.set("X-Flyme-Cache", "HIT");
+                return new Response(buf.slice(start, end + 1), { status: 206, headers: out });
+              }
+              const out = decorate(new Headers(cached.headers));
+              out.set("Content-Range", `bytes */${total}`);
+              out.set("X-Flyme-Cache", "HIT");
+              return new Response(null, { status: 416, headers: out });
+            }
+          }
+        }
         const rel = await latestRelease();
         const asset = rel && (rel.assets || []).find((a) => a.name === name);
         if (asset) {
           const headers = {};
-          const range = request.headers.get("Range");
           if (range) headers.Range = range;
           const upstream = await fetch(asset.browser_download_url, { headers, redirect: "follow" });
-          const out = new Headers(upstream.headers);
-          if (name.endsWith(".apk")) {
-            out.set("Content-Type", "application/vnd.android.package-archive");
-            out.set("Content-Disposition", `attachment; filename="${name}"`);
-          } else if (name.endsWith(".mp4")) {
-            out.set("Content-Type", "video/mp4");
-            out.delete("Content-Disposition");
-          } else {
-            out.set("Content-Type", "image/jpeg");
-            out.delete("Content-Disposition");
+          const out = decorate(new Headers(upstream.headers));
+          out.set("X-Flyme-Cache", "MISS");
+          const resp = new Response(upstream.body, { status: upstream.status, headers: out });
+          // 只有完整 200 落缓存；206/错误/404 一律不缓存
+          if (request.method === "GET" && !range && upstream.status === 200) {
+            const cacheHeaders = new Headers(out);
+            cacheHeaders.delete("Set-Cookie");
+            cacheHeaders.delete("Content-Encoding");
+            cacheHeaders.delete("X-Flyme-Cache");
+            for (const k of [...cacheHeaders.keys()]) {
+              if (k.startsWith("cf-")) cacheHeaders.delete(k);
+            }
+            const toCache = new Response(resp.clone().body, { status: 200, headers: cacheHeaders });
+            const put = caches.default.put(cacheKey, toCache).catch(() => {});
+            if (ctx && ctx.waitUntil) ctx.waitUntil(put); else await put;
           }
-          out.set("Cache-Control", "public, max-age=86400");
-          return new Response(upstream.body, { status: upstream.status, headers: out });
+          return resp;
         }
       } catch (e) { /* 上游失败明确报错，绝不回落首页 HTML 冒充 APK */ }
       return new Response("download_not_ready", {
